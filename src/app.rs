@@ -65,24 +65,13 @@ pub struct App {
     /// A second screen is up, with the interface on the one that takes
     /// touches.
     second_screen: bool,
-    /// How many games the search found, as its row's heading says it.
-    search_found: String,
-    /// The search page is open, or under the game opened from it.
-    searching: bool,
-    /// The tab the search was opened from, and goes back to.
-    search_from: Tab,
-    /// What butler found for the last search answered, best first.
-    search_results: Vec<i64>,
+    /// The search that is open, on its page or under the game opened
+    /// from it. The tab it was opened from stays the current one.
+    search: Option<Search>,
     /// The latest search asked of butler.
     search_asks: u64,
-    /// What was typed for the results on screen.
-    search_answered: String,
-    /// The results that pass the filters.
-    search_matches: Vec<i64>,
-    /// Games that match but for the filters.
-    search_filtered: usize,
+    /// Columns the results grid was last drawn with.
     search_columns: usize,
-    search_rows: ui::Rows,
     /// The second screen last drew the page, not the logo.
     second_shows_page: bool,
     /// When a button, key or finger was last used.
@@ -448,16 +437,9 @@ impl App {
             menu: None,
             keyboard: None,
             second_screen: false,
-            search_found: String::new(),
-            searching: false,
-            search_from: Tab::default(),
-            search_results: Vec::new(),
+            search: None,
             search_asks: 0,
-            search_answered: String::new(),
-            search_matches: Vec::new(),
-            search_filtered: 0,
             search_columns: 4,
-            search_rows: ui::Rows::default(),
             second_shows_page: false,
             last_input: Instant::now(),
             screens_off: false,
@@ -622,7 +604,7 @@ impl App {
             };
             return Some((stop.hint, press));
         }
-        match self.tab {
+        match self.toolbar_tab() {
             Tab::Library | Tab::Collections => {
                 let id = self
                     .active_rows_ref()
@@ -697,8 +679,8 @@ impl App {
 
     /// The carousel rows the current tab shows, if it has any.
     fn active_rows(&mut self) -> Option<&mut ui::Rows> {
-        if self.searching {
-            return Some(&mut self.search_rows);
+        if let Some(search) = &mut self.search {
+            return Some(&mut search.rows);
         }
         match self.tab {
             Tab::Library => Some(&mut self.rows),
@@ -708,8 +690,8 @@ impl App {
     }
 
     fn active_rows_ref(&self) -> Option<&ui::Rows> {
-        if self.searching {
-            return Some(&self.search_rows);
+        if let Some(search) = &self.search {
+            return Some(&search.rows);
         }
         match self.tab {
             Tab::Library => Some(&self.rows),
@@ -724,8 +706,8 @@ impl App {
     fn rows_empty(&self) -> bool {
         let no_tiles =
             |rows: &ui::Rows| rows.sections.iter().all(|s| s.games.is_empty() && !s.more);
-        if self.searching {
-            return self.search_matches.is_empty();
+        if let Some(search) = &self.search {
+            return search.matches.is_empty();
         }
         match self.tab {
             Tab::Library => no_tiles(&self.rows),
@@ -757,7 +739,7 @@ impl App {
             controls.push(control);
             stops.append(&mut more);
         };
-        match self.tab {
+        match self.toolbar_tab() {
             Tab::Library => {
                 push(playable.0, playable.1);
                 push(rating.0, rating.1);
@@ -839,7 +821,7 @@ impl App {
     /// `stops` there are. With nothing in the list the toolbar is all there
     /// is, so focus rests on it.
     fn toolbar_focus_in(&self, stops: usize, rows_empty: bool) -> Option<usize> {
-        match self.toolbar_focus[tab_slot(self.tab)] {
+        match self.toolbar_focus[tab_slot(self.toolbar_tab())] {
             Some(index) => Some(index.min(stops.saturating_sub(1))),
             None if rows_empty && stops > 0 => Some(0),
             None => None,
@@ -1006,7 +988,7 @@ impl App {
     /// Opens the search page with the keyboard up, keeping what a search
     /// already open has typed.
     fn open_search(&mut self) {
-        if !self.searching {
+        if self.search.is_none() {
             self.query.clear();
         }
         self.show_search();
@@ -1015,14 +997,7 @@ impl App {
 
     /// Shows the search page for what is typed.
     fn show_search(&mut self) {
-        if !self.searching {
-            self.searching = true;
-            // The search has the Library's filters, whichever tab it
-            // was opened from.
-            self.search_from = self.tab;
-            self.tab = Tab::Library;
-            self.search_rows = ui::Rows::default();
-        }
+        self.search.get_or_insert_default();
         self.page = Page::Search;
         self.toolbar_focus[tab_slot(Tab::Library)] = None;
         self.rebuild_search();
@@ -1032,7 +1007,7 @@ impl App {
     /// closes when the box is emptied.
     fn search_typed(&mut self) {
         if self.query.trim().is_empty() {
-            if self.searching {
+            if self.search.is_some() {
                 self.close_search();
             }
             return;
@@ -1047,8 +1022,10 @@ impl App {
         self.search_asks += 1;
         let query = self.query.trim().to_string();
         if query.is_empty() {
-            self.search_answered.clear();
-            self.search_results.clear();
+            if let Some(search) = &mut self.search {
+                search.answered.clear();
+                search.results.clear();
+            }
             self.rebuild_search();
             return;
         }
@@ -1058,38 +1035,44 @@ impl App {
         });
     }
 
+    /// Back to the tab the search was opened from.
     fn close_search(&mut self) {
-        self.searching = false;
-        self.query.clear();
-        self.search_asks += 1;
-        self.search_answered.clear();
-        self.search_results.clear();
-        self.search_matches.clear();
+        self.end_search();
         self.page = Page::Library;
-        self.tab = self.search_from;
         self.toolbar_focus[tab_slot(Tab::Library)] = None;
         self.follow_rows();
     }
 
+    /// Drops the search and what was typed. An answer still on its way
+    /// is for an ask that is no longer the latest.
+    fn end_search(&mut self) {
+        self.search = None;
+        self.query.clear();
+        self.search_asks += 1;
+    }
+
     /// The search results that pass the filters, in butler's order.
     fn rebuild_search(&mut self) {
-        self.search_matches = self
-            .search_results
+        let Some(mut search) = self.search.take() else {
+            return;
+        };
+        search.matches = search
+            .results
             .iter()
             .copied()
             .filter(|id| self.catalog.get(id).is_some_and(|g| self.passes(g)))
             .collect();
-        self.search_filtered = self.search_results.len() - self.search_matches.len();
+        search.filtered = search.results.len() - search.matches.len();
         // Butler stopped at its limit, so there may be more.
-        let more = self.search_results.len() >= SEARCH_LIMIT;
-        self.search_found = match self.search_matches.len() {
+        let more = search.results.len() >= SEARCH_LIMIT;
+        search.found = match search.matches.len() {
             0 => String::new(),
             n if more => format!("{n}+ matches"),
             1 => "1 match".to_string(),
             n => format!("{n} matches"),
         };
-        self.search_rows
-            .set_grid(&self.search_matches, self.search_columns);
+        search.rows.set_grid(&search.matches, self.search_columns);
+        self.search = Some(search);
     }
 
     /// An action while a screenshot fills the screen.
@@ -1212,10 +1195,20 @@ impl App {
         self.handheld || self.second_screen
     }
 
+    /// The tab whose toolbar is up: a search has the Library's filters,
+    /// whichever tab it was opened from.
+    fn toolbar_tab(&self) -> Tab {
+        if self.search.is_some() {
+            Tab::Library
+        } else {
+            self.tab
+        }
+    }
+
     /// The Library has its text box for searching with a real keyboard.
     fn search_box_shown(&self) -> bool {
         matches!(self.page, Page::Library | Page::Search)
-            && self.tab == Tab::Library
+            && self.toolbar_tab() == Tab::Library
             && !self.handheld
     }
 
@@ -1232,11 +1225,9 @@ impl App {
             self.search_focus = SearchFocus::EnterNextFrame;
             return;
         }
-        let at_first_row = match self.tab {
-            _ if self.searching => self.search_rows.row == 0,
-            Tab::Library => self.rows.row == 0,
-            Tab::Collections => self.collection_rows.row == 0,
-            Tab::Downloads => self.downloads_row_in(&self.download_rows()).0 == 0,
+        let at_first_row = match self.active_rows_ref() {
+            Some(rows) => rows.row == 0,
+            None => self.downloads_row_in(&self.download_rows()).0 == 0,
         };
         let landing = step_toolbar_focus(
             self.toolbar_focus_in(stops, rows_empty),
@@ -1245,7 +1236,7 @@ impl App {
             rows_empty,
             at_first_row,
         );
-        let slot = tab_slot(self.tab);
+        let slot = tab_slot(self.toolbar_tab());
         match landing {
             Landing::Toolbar(index) => self.toolbar_focus[slot] = Some(index),
             Landing::FirstRow => {
@@ -1443,17 +1434,17 @@ impl App {
                 }
             }
             Action::FocusTile { row, col } => {
-                self.toolbar_focus[tab_slot(self.tab)] = None;
+                self.toolbar_focus[tab_slot(self.toolbar_tab())] = None;
                 if let Some(rows) = self.active_rows() {
                     rows.focus_tile(row, col);
                 }
             }
             Action::FocusDownload { row, button } => {
-                self.toolbar_focus[tab_slot(self.tab)] = None;
+                self.toolbar_focus[tab_slot(self.toolbar_tab())] = None;
                 self.downloads_row = (row, button);
             }
             Action::FocusToolbar(index) => {
-                self.toolbar_focus[tab_slot(self.tab)] = Some(index);
+                self.toolbar_focus[tab_slot(self.toolbar_tab())] = Some(index);
             }
             Action::FocusButton(button) => {
                 if let Page::Game { id, .. } = self.page {
@@ -1655,10 +1646,10 @@ impl App {
                 | Page::Settings { .. } => {}
             },
             Action::Secondary => match self.page {
-                Page::Library | Page::Search if self.tab != Tab::Downloads => {
+                Page::Library | Page::Search if self.toolbar_tab() != Tab::Downloads => {
                     let stops = self.toolbar().1.len();
                     let rows_empty = self.rows_empty();
-                    let slot = tab_slot(self.tab);
+                    let slot = tab_slot(self.toolbar_tab());
                     if self.toolbar_focus_in(stops, rows_empty).is_none() {
                         self.toolbar_focus[slot] = Some(0);
                     } else if !rows_empty {
@@ -1712,17 +1703,17 @@ impl App {
                 // toolbar button that had focus before typing.
                 self.toolbar_focus[tab_slot(Tab::Library)] = None;
                 self.rows.follow = true;
-                if self.searching {
-                    if self.query.trim().is_empty() {
+                if self.query.trim().is_empty() {
+                    if self.search.is_some() {
                         self.close_search();
-                    } else {
-                        self.search_rows.follow = true;
                     }
+                } else if let Some(search) = &mut self.search {
+                    search.rows.follow = true;
                 }
             }
             Action::ClearSearch => {
                 self.search_focus = SearchFocus::Leave;
-                if self.searching {
+                if self.search.is_some() {
                     self.close_search();
                 }
             }
@@ -1737,7 +1728,7 @@ impl App {
                     if let Some(rows) = self.active_rows() {
                         rows.focus_game(id);
                     }
-                    self.page = if self.searching {
+                    self.page = if self.search.is_some() {
                         Page::Search
                     } else {
                         Page::Library
@@ -1909,9 +1900,7 @@ impl App {
         if self.owned.get().is_none() {
             return;
         }
-        if self.searching {
-            self.rebuild_search();
-        }
+        self.rebuild_search();
         let mut sections = Vec::new();
 
         sections.extend(self.section(|_| "Installed".into(), self.installed_ids()));
@@ -2542,10 +2531,12 @@ impl App {
                     }
                 }
                 Event::SearchResults { ask, query, games } => {
-                    if ask == self.search_asks {
-                        self.search_answered = query;
+                    if ask == self.search_asks
+                        && let Some(search) = &mut self.search
+                    {
+                        search.answered = query;
+                        search.results = games.iter().map(|g| g.id).collect();
                         self.catalog_add(Source::Search, &games);
-                        self.search_results = games.iter().map(|g| g.id).collect();
                         self.rebuild_search();
                     }
                 }
@@ -3016,7 +3007,7 @@ impl App {
     fn open_rating_filter(&mut self) {
         // Counts are of the Library tab's games after "Playable here";
         // collection rows page in, so there they are left off.
-        let listed: Vec<i64> = if self.tab == Tab::Library {
+        let listed: Vec<i64> = if self.toolbar_tab() == Tab::Library {
             let mut seen = std::collections::HashSet::new();
             self.owned
                 .get()
@@ -3033,7 +3024,7 @@ impl App {
         let choices = RatingFilter::ALL
             .iter()
             .map(|filter| {
-                if *filter == RatingFilter::Any || self.tab != Tab::Library {
+                if *filter == RatingFilter::Any || self.toolbar_tab() != Tab::Library {
                     return filter.label().to_string();
                 }
                 let count = listed
@@ -3375,12 +3366,7 @@ impl App {
         self.page = Page::Library;
         self.tab = Tab::default();
         self.toolbar_focus = [None; Tab::ALL.len()];
-        self.query.clear();
-        self.searching = false;
-        self.search_asks += 1;
-        self.search_answered.clear();
-        self.search_results.clear();
-        self.search_matches.clear();
+        self.end_search();
         self.rows = ui::Rows::default();
         self.collection_rows = ui::Rows::default();
         self.catalog.clear();
@@ -3593,7 +3579,7 @@ impl App {
                 if let Some(label) = confirm {
                     hints.push((vec![Glyph::Confirm], label.to_string()));
                 }
-                if self.input_mode == InputMode::Gamepad && self.tab != Tab::Downloads {
+                if self.input_mode == InputMode::Gamepad && self.toolbar_tab() != Tab::Downloads {
                     let label = if !on_toolbar {
                         Some("Filters")
                     } else {
@@ -3971,7 +3957,7 @@ impl App {
         });
         // The Downloads toolbar scrolls with its list instead.
         let toolbar_shown = matches!(self.page, Page::Library | Page::Search)
-            && match self.tab {
+            && match self.toolbar_tab() {
                 Tab::Library => self.owned.get().is_some(),
                 Tab::Collections => self.collections.get().is_some(),
                 Tab::Downloads => false,
@@ -4043,17 +4029,21 @@ impl App {
             (Loadable::NotLoaded | Loadable::Loading, _) => ui::loading(ui, m, &self.status),
             (Loadable::Failed(message), _) => ui::failed(ui, m, message),
             (Loadable::Loaded(_), Page::Search) => {
+                let updatable = self.updatable();
+                let Some(search) = &mut self.search else {
+                    return;
+                };
                 let columns = ui::grid_columns(m, ui.available_width());
                 if columns != self.search_columns {
                     self.search_columns = columns;
-                    self.search_rows.set_grid(&self.search_matches, columns);
+                    search.rows.set_grid(&search.matches, columns);
                 }
-                if self.search_matches.is_empty() {
-                    let query = &self.search_answered;
+                if search.matches.is_empty() {
+                    let query = &search.answered;
                     let (title, detail) = if query.is_empty() {
                         ("Search your games".to_string(), String::new())
                     } else {
-                        let detail = match self.search_filtered {
+                        let detail = match search.filtered {
                             0 => String::new(),
                             1 => "1 game is hidden by the filters".to_string(),
                             n => format!("{n} games are hidden by the filters"),
@@ -4063,7 +4053,7 @@ impl App {
                     ui::search_empty(ui, m, &title, &detail);
                     return;
                 }
-                ui::search_heading(ui, m, &self.search_answered, &self.search_found);
+                ui::search_heading(ui, m, &search.answered, &search.found);
                 ui.push_id("search", |ui| {
                     ui::library(
                         ui,
@@ -4072,7 +4062,7 @@ impl App {
                             games: &self.catalog,
                             installed: &self.installed,
                             installs: &self.installs,
-                            updatable: &self.updatable(),
+                            updatable: &updatable,
                             marks: self.cover_marks.then_some(&self.marks),
                             covers: &self.covers,
                             scrollbar: self.input_mode == InputMode::Keyboard,
@@ -4080,7 +4070,7 @@ impl App {
                                 && !self.typing
                                 && self.toolbar_focus[tab_slot(Tab::Library)].is_none(),
                         },
-                        &mut self.search_rows,
+                        &mut search.rows,
                         &mut self.actions,
                     )
                 });
@@ -4266,10 +4256,9 @@ impl App {
             .frame(Self::page_frame(&m))
             .show(ui, |ui| {
                 if let Some(keyboard) = &self.keyboard {
-                    let found = if self.query.trim().is_empty() {
-                        ""
-                    } else {
-                        &self.search_found
+                    let found = match &self.search {
+                        Some(search) if !self.query.trim().is_empty() => &search.found,
+                        _ => "",
                     };
                     ui::keyboard(ui, &m, keyboard, &self.query, found, &mut self.actions);
                 } else {
@@ -4596,6 +4585,23 @@ struct Filtered {
     asked: std::collections::HashMap<i64, u64>,
     /// Collections whose query failed, asked again after the next sync.
     failed: std::collections::HashSet<i64>,
+}
+
+/// A search of the player's games, from when its page opens until it is
+/// left.
+#[derive(Default)]
+struct Search {
+    /// What butler found for the last search answered, best first.
+    results: Vec<i64>,
+    /// What was typed for the results on screen.
+    answered: String,
+    /// The results that pass the filters.
+    matches: Vec<i64>,
+    /// Games that match but for the filters.
+    filtered: usize,
+    /// How many games were found, as the heading says it.
+    found: String,
+    rows: ui::Rows,
 }
 
 /// A change of keyboard focus for the search box to make as it is drawn.
