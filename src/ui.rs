@@ -1489,8 +1489,8 @@ pub fn grid(
     let lines = grid.lines();
     let output = area.show(ui, |ui| {
         // Room under the last line so it can settle at the top like any
-        // other.
-        let height = lines as f32 * pitch + (view_height - line_height).max(0.0);
+        // other, and no further: one line has nowhere to scroll.
+        let height = lines as f32 * pitch + (view_height - pitch).max(0.0);
         let (rect, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         // The ring of a tile at either edge reaches into the page margin.
