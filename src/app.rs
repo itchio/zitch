@@ -25,7 +25,7 @@ use crate::sample;
 use crate::self_update::{self, SelfUpdate};
 use crate::settings::Settings;
 use crate::ui;
-use crate::ui::LoginView;
+use crate::ui::{LoginView, Tiles};
 
 /// How the window presents itself, from the command line.
 pub struct Options {
@@ -607,8 +607,8 @@ impl App {
         match self.toolbar_tab() {
             Tab::Library | Tab::Collections => {
                 let id = self
-                    .active_rows_ref()
-                    .and_then(|rows| rows.focused_game())
+                    .active_tiles_ref()
+                    .and_then(|tiles| tiles.focused_game())
                     .filter(|id| self.catalog.contains_key(id))?;
                 Some(("Open", Press::Do(Action::Open(Page::game(id)))))
             }
@@ -635,7 +635,7 @@ impl App {
     /// The game `step` places along from `id` in the library row its page
     /// was opened from; none from Downloads or past either end.
     fn game_beside(&self, id: i64, step: i32) -> Option<i64> {
-        self.active_rows_ref()?
+        self.active_tiles_ref()?
             .beside(id, step)
             .filter(|next| self.catalog.contains_key(next))
     }
@@ -677,10 +677,11 @@ impl App {
             .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
     }
 
-    /// The carousel rows the current tab shows, if it has any.
-    fn active_rows(&mut self) -> Option<&mut ui::Rows> {
+    /// The game tiles on screen, if the current tab or the search has
+    /// any.
+    fn active_tiles(&mut self) -> Option<&mut dyn ui::Tiles> {
         if let Some(search) = &mut self.search {
-            return Some(&mut search.rows);
+            return Some(&mut search.grid);
         }
         match self.tab {
             Tab::Library => Some(&mut self.rows),
@@ -689,9 +690,9 @@ impl App {
         }
     }
 
-    fn active_rows_ref(&self) -> Option<&ui::Rows> {
+    fn active_tiles_ref(&self) -> Option<&dyn ui::Tiles> {
         if let Some(search) = &self.search {
-            return Some(&search.rows);
+            return Some(&search.grid);
         }
         match self.tab {
             Tab::Library => Some(&self.rows),
@@ -1071,7 +1072,7 @@ impl App {
             1 => "1 match".to_string(),
             n => format!("{n} matches"),
         };
-        search.rows.set_grid(&search.matches, self.search_columns);
+        search.grid.set(&search.matches, self.search_columns);
         self.search = Some(search);
     }
 
@@ -1225,8 +1226,8 @@ impl App {
             self.search_focus = SearchFocus::EnterNextFrame;
             return;
         }
-        let at_first_row = match self.active_rows_ref() {
-            Some(rows) => rows.row == 0,
+        let at_first_row = match self.active_tiles_ref() {
+            Some(tiles) => tiles.at_top(),
             None => self.downloads_row_in(&self.download_rows()).0 == 0,
         };
         let landing = step_toolbar_focus(
@@ -1241,19 +1242,15 @@ impl App {
             Landing::Toolbar(index) => self.toolbar_focus[slot] = Some(index),
             Landing::FirstRow => {
                 self.toolbar_focus[slot] = None;
-                match self.active_rows() {
-                    Some(rows) => {
-                        rows.row = 0;
-                        rows.settle_on_game();
-                        rows.follow = true;
-                    }
+                match self.active_tiles() {
+                    Some(tiles) => tiles.focus_top(),
                     None => self.downloads_row = (0, 0),
                 }
             }
             Landing::Rows => {
                 self.toolbar_focus[slot] = None;
-                match self.active_rows() {
-                    Some(rows) => rows.move_focus(direction),
+                match self.active_tiles() {
+                    Some(tiles) => tiles.move_focus(direction),
                     None => {
                         let rows = self.download_rows();
                         self.downloads_row =
@@ -1435,8 +1432,8 @@ impl App {
             }
             Action::FocusTile { row, col } => {
                 self.toolbar_focus[tab_slot(self.toolbar_tab())] = None;
-                if let Some(rows) = self.active_rows() {
-                    rows.focus_tile(row, col);
+                if let Some(tiles) = self.active_tiles() {
+                    tiles.focus_tile(row, col);
                 }
             }
             Action::FocusDownload { row, button } => {
@@ -1625,8 +1622,8 @@ impl App {
                 Page::Game { id, .. } => {
                     if let Some(next) = self.game_beside(id, step) {
                         // The row follows, so Back lands on this game.
-                        if let Some(rows) = self.active_rows() {
-                            rows.focus_game(next);
+                        if let Some(tiles) = self.active_tiles() {
+                            tiles.focus_game(next);
                         }
                         self.actions.push(Action::Open(Page::game(next)));
                     }
@@ -1656,9 +1653,8 @@ impl App {
                         // Back to the game that had focus, which the rows
                         // kept while the filters had it.
                         self.toolbar_focus[slot] = None;
-                        if let Some(rows) = self.active_rows() {
-                            rows.settle_on_game();
-                            rows.follow = true;
+                        if let Some(tiles) = self.active_tiles() {
+                            tiles.settle();
                         }
                     }
                 }
@@ -1708,7 +1704,7 @@ impl App {
                         self.close_search();
                     }
                 } else if let Some(search) = &mut self.search {
-                    search.rows.follow = true;
+                    search.grid.follow = true;
                 }
             }
             Action::ClearSearch => {
@@ -1725,8 +1721,8 @@ impl App {
                 Page::Library => self.actions.push(Action::Menu),
                 Page::Search => self.close_search(),
                 Page::Game { id, .. } => {
-                    if let Some(rows) = self.active_rows() {
-                        rows.focus_game(id);
+                    if let Some(tiles) = self.active_tiles() {
+                        tiles.focus_game(id);
                     }
                     self.page = if self.search.is_some() {
                         Page::Search
@@ -2536,6 +2532,7 @@ impl App {
                     {
                         search.answered = query;
                         search.results = games.iter().map(|g| g.id).collect();
+                        search.grid.rewind();
                         self.catalog_add(Source::Search, &games);
                         self.rebuild_search();
                     }
@@ -4036,7 +4033,7 @@ impl App {
                 let columns = ui::grid_columns(m, ui.available_width());
                 if columns != self.search_columns {
                     self.search_columns = columns;
-                    search.rows.set_grid(&search.matches, columns);
+                    search.grid.set(&search.matches, columns);
                 }
                 if search.matches.is_empty() {
                     let query = &search.answered;
@@ -4054,26 +4051,24 @@ impl App {
                     return;
                 }
                 ui::search_heading(ui, m, &search.answered, &search.found);
-                ui.push_id("search", |ui| {
-                    ui::library(
-                        ui,
-                        m,
-                        ui::LibraryView {
-                            games: &self.catalog,
-                            installed: &self.installed,
-                            installs: &self.installs,
-                            updatable: &updatable,
-                            marks: self.cover_marks.then_some(&self.marks),
-                            covers: &self.covers,
-                            scrollbar: self.input_mode == InputMode::Keyboard,
-                            focused: self.keyboard.is_none()
-                                && !self.typing
-                                && self.toolbar_focus[tab_slot(Tab::Library)].is_none(),
-                        },
-                        &mut search.rows,
-                        &mut self.actions,
-                    )
-                });
+                ui::grid(
+                    ui,
+                    m,
+                    ui::LibraryView {
+                        games: &self.catalog,
+                        installed: &self.installed,
+                        installs: &self.installs,
+                        updatable: &updatable,
+                        marks: self.cover_marks.then_some(&self.marks),
+                        covers: &self.covers,
+                        scrollbar: self.input_mode == InputMode::Keyboard,
+                        focused: self.keyboard.is_none()
+                            && !self.typing
+                            && self.toolbar_focus[tab_slot(Tab::Library)].is_none(),
+                    },
+                    &mut search.grid,
+                    &mut self.actions,
+                );
             }
             (Loadable::Loaded(_), Page::Library) => match self.tab {
                 Tab::Library => ui::library(
@@ -4601,7 +4596,7 @@ struct Search {
     filtered: usize,
     /// How many games were found, as the heading says it.
     found: String,
-    rows: ui::Rows,
+    grid: ui::Grid,
 }
 
 /// A change of keyboard focus for the search box to make as it is drawn.

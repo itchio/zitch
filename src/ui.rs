@@ -535,6 +535,133 @@ fn glide(current: &mut f32, goal: &mut Option<f32>, dt: f32) -> bool {
     true
 }
 
+/// A list's vertical scroll: where it is, and where a follow-scroll is
+/// taking it.
+#[derive(Default)]
+struct VScroll {
+    offset: f32,
+    /// Where a follow-scroll is heading, while one is under way.
+    goal: Option<f32>,
+    /// How far the list can scroll, as last laid out, so a swipe stops at
+    /// the end instead of overshooting and snapping back.
+    max: f32,
+    /// The list's visible height, as last laid out.
+    view_height: f32,
+}
+
+impl VScroll {
+    /// The window changed size: offsets scale with everything else.
+    fn rescale(&mut self, ratio: f32) {
+        self.offset *= ratio;
+        self.goal = None;
+    }
+
+    /// Sets `area` up for this frame: at the offset a finger `forced`, at
+    /// the saved one after the list was `relaid`, or a step toward the
+    /// `follow` span, a top and height to bring into view. Returns the
+    /// offset a glide sent, for [`Self::record`].
+    fn apply(
+        &mut self,
+        mut area: egui::ScrollArea,
+        forced: Option<f32>,
+        relaid: bool,
+        follow: Option<(f32, f32)>,
+        dt: f32,
+    ) -> (egui::ScrollArea, Option<f32>) {
+        let mut sent = None;
+        if let Some(offset) = forced {
+            self.goal = None;
+            area = area.vertical_scroll_offset(offset);
+        } else if relaid {
+            area = area.vertical_scroll_offset(self.offset);
+        } else {
+            if let Some((top, height)) = follow {
+                // A span that is not wholly in view goes to the top, the
+                // way console home screens settle on a row. Aligning its
+                // bottom instead would leave the one above it cut off.
+                // Measured from where the list is heading, so quick
+                // presses stack up instead of restarting from mid-glide.
+                let bottom = top + height;
+                let mut offset = self.goal.unwrap_or(self.offset);
+                if top < offset || bottom > offset + self.view_height {
+                    offset = top;
+                }
+                self.goal = Some(offset.max(0.0)).filter(|&goal| goal != self.offset);
+            }
+            if glide(&mut self.offset, &mut self.goal, dt) {
+                area = area.vertical_scroll_offset(self.offset);
+                sent = Some(self.offset);
+            }
+        }
+        (area, sent)
+    }
+
+    /// Takes in where the area ended up this frame.
+    fn record<R>(
+        &mut self,
+        ctx: &egui::Context,
+        output: &egui::scroll_area::ScrollAreaOutput<R>,
+        sent: Option<f32>,
+    ) {
+        self.offset = output.state.offset.y;
+        if sent.is_some_and(|sent| (sent - self.offset).abs() > 0.5) {
+            self.goal = None;
+        }
+        if self.goal.is_some() {
+            ctx.request_repaint();
+        }
+        self.max = (output.content_size.y - output.inner_rect.height()).max(0.0);
+    }
+}
+
+/// Whether the sizes changed since a list was last laid out, and by what
+/// ratio. Scroll offsets are in points of that layout; every length
+/// scales with `m.scale`, so they scale along.
+fn relaid(laid_out: &mut Option<Metrics>, m: &Metrics) -> Option<f32> {
+    let ratio = match *laid_out {
+        Some(old) if old != *m => Some(m.scale / old.scale),
+        _ => None,
+    };
+    *laid_out = Some(*m);
+    ratio
+}
+
+/// Whether the pointer moved since the last frame. Only then does it take
+/// focus, so the keyboard keeps it while the mouse rests on a tile, and a
+/// window that opens under the cursor does not start focused on whatever
+/// is beneath.
+fn pointer_moved_since(ui: &Ui, last: &mut Option<egui::Pos2>) -> bool {
+    let pointer = ui.input(|input| input.pointer.latest_pos());
+    let moved = matches!((*last, pointer), (Some(a), Some(b)) if a != b);
+    *last = pointer;
+    moved
+}
+
+/// Playback follows focus: the animation at `wanted`, or none.
+fn play(
+    ctx: &egui::Context,
+    covers: &CoverLoader,
+    playing: &mut Option<Playing>,
+    wanted: Option<&str>,
+) {
+    if playing.as_ref().map(|p| p.url.as_str()) != wanted {
+        *playing = None;
+    }
+    if let Some(url) = wanted
+        && playing.is_none()
+        && let Some(animation) = covers.animation(ctx, url)
+    {
+        let textures = vec![None; animation.frames.len()];
+        log::debug!("playing {} frames of {url}", animation.frames.len());
+        *playing = Some(Playing {
+            url: url.to_string(),
+            animation,
+            started: Instant::now(),
+            textures,
+        });
+    }
+}
+
 struct Playing {
     url: String,
     animation: Arc<Animation>,
@@ -564,9 +691,6 @@ pub struct Section {
 pub struct Rows {
     pub sections: Vec<Section>,
     pub row: usize,
-    /// The rows are one list wrapped onto lines: they have no headings
-    /// and focus keeps its column moving between them.
-    pub grid: bool,
     /// Where focus sits in each row, so moving down and back up returns to
     /// the same tile, the way console home screens behave.
     cols: Vec<usize>,
@@ -579,20 +703,16 @@ pub struct Rows {
     /// The sizes the rows were last laid out with. Scroll offsets are in
     /// points of that layout; when the window is resized they are stale.
     laid_out: Option<Metrics>,
-    vscroll: f32,
+    scroll: VScroll,
     hscroll: Vec<f32>,
-    /// Where a follow-scroll is heading, while one is under way.
-    vgoal: Option<f32>,
+    /// Where a row's follow-scroll is heading, while one is under way.
     hgoal: Vec<Option<f32>>,
-    /// How far each area can scroll, as last laid out, so a swipe stops at
+    /// How far each row can scroll, as last laid out, so a swipe stops at
     /// the ends instead of overshooting and snapping back.
-    vmax: f32,
     hmax: Vec<f32>,
     /// Each row's top and height as last laid out, relative to the list's
     /// top, so follow-scrolling uses real measurements.
     row_spans: Vec<(f32, f32)>,
-    /// The list's visible height, as last laid out.
-    view_height: f32,
     last_pointer: Option<egui::Pos2>,
     touch: Touch,
     /// The focused tile's animated cover, while it has one.
@@ -600,23 +720,6 @@ pub struct Rows {
 }
 
 impl Rows {
-    /// Lays `games` out as a grid `columns` wide.
-    pub fn set_grid(&mut self, games: &[i64], columns: usize) {
-        self.grid = true;
-        self.set_sections(
-            games
-                .chunks(columns.max(1))
-                .map(|line| Section {
-                    title: String::new(),
-                    games: line.to_vec(),
-                    note: None,
-                    more: false,
-                    collection: None,
-                })
-                .collect(),
-        );
-    }
-
     pub fn set_sections(&mut self, sections: Vec<Section>) {
         if sections == self.sections {
             return;
@@ -644,7 +747,8 @@ impl Rows {
 
     /// The rows at least partly in view, as last laid out.
     pub fn visible(&self) -> impl Iterator<Item = usize> + '_ {
-        let (top, bottom) = (self.vscroll, self.vscroll + self.view_height);
+        let top = self.scroll.offset;
+        let bottom = top + self.scroll.view_height;
         self.row_spans
             .iter()
             .enumerate()
@@ -662,34 +766,9 @@ impl Rows {
         self.cols.get(self.row).copied().unwrap_or(0)
     }
 
-    /// The game id under focus.
-    pub fn focused_game(&self) -> Option<i64> {
-        self.sections.get(self.row)?.games.get(self.col()).copied()
-    }
-
-    /// The game `step` places along from `id` in the focused row, when
-    /// `id` is the focused game; the row a game's page was opened from.
-    pub fn beside(&self, id: i64, step: i32) -> Option<i64> {
-        if self.focused_game() != Some(id) {
-            return None;
-        }
-        let col = self.col().checked_add_signed(step as isize)?;
-        self.sections.get(self.row)?.games.get(col).copied()
-    }
-
-    pub fn focus_tile(&mut self, row: usize, col: usize) {
-        if let Some(section) = self.sections.get(row)
-            && col < section.games.len()
-        {
-            self.row = row;
-            self.cols[row] = col;
-            self.touched = true;
-        }
-    }
-
     /// Moves focus off a row with no games, such as a note, to the nearest
     /// one that has some, looking below first.
-    pub fn settle_on_game(&mut self) {
+    fn settle_on_game(&mut self) {
         if self.focused_game().is_some() {
             return;
         }
@@ -703,9 +782,53 @@ impl Rows {
             self.row = row;
         }
     }
+}
 
-    /// Focuses a game by id, preferring the current row.
-    pub fn focus_game(&mut self, id: i64) {
+/// Focus among a list of game tiles, whichever way it lays them out.
+pub trait Tiles {
+    /// The game id under focus.
+    fn focused_game(&self) -> Option<i64>;
+    /// The game `step` places along from `id`, when `id` is the focused
+    /// game; the list a game's page was opened from.
+    fn beside(&self, id: i64, step: i32) -> Option<i64>;
+    fn focus_tile(&mut self, row: usize, col: usize);
+    /// Focuses a game by id and scrolls to it.
+    fn focus_game(&mut self, id: i64);
+    fn move_focus(&mut self, direction: Direction);
+    /// Focus is on the top row, where Up leaves the list.
+    fn at_top(&self) -> bool;
+    /// Focus coming down into the list from above it.
+    fn focus_top(&mut self);
+    /// Focus coming back to the game that had it.
+    fn settle(&mut self);
+}
+
+impl Tiles for Rows {
+    fn focused_game(&self) -> Option<i64> {
+        self.sections.get(self.row)?.games.get(self.col()).copied()
+    }
+
+    /// Along the focused row.
+    fn beside(&self, id: i64, step: i32) -> Option<i64> {
+        if self.focused_game() != Some(id) {
+            return None;
+        }
+        let col = self.col().checked_add_signed(step as isize)?;
+        self.sections.get(self.row)?.games.get(col).copied()
+    }
+
+    fn focus_tile(&mut self, row: usize, col: usize) {
+        if let Some(section) = self.sections.get(row)
+            && col < section.games.len()
+        {
+            self.row = row;
+            self.cols[row] = col;
+            self.touched = true;
+        }
+    }
+
+    /// Prefers the current row.
+    fn focus_game(&mut self, id: i64) {
         let in_current = self
             .sections
             .get(self.row)
@@ -723,11 +846,10 @@ impl Rows {
         }
     }
 
-    pub fn move_focus(&mut self, direction: Direction) {
+    fn move_focus(&mut self, direction: Direction) {
         if self.sections.is_empty() {
             return;
         }
-        let (from, col) = (self.row, self.col());
         match direction {
             Direction::Left => self.cols[self.row] = self.col().saturating_sub(1),
             Direction::Right => {
@@ -745,11 +867,168 @@ impl Rows {
                 self.cols[self.row] = self.sections[self.row].games.len().saturating_sub(1)
             }
         }
-        if self.grid && self.row != from {
-            let last = self.sections[self.row].games.len().saturating_sub(1);
-            self.cols[self.row] = col.min(last);
-        }
         self.touched = true;
+        self.follow = true;
+    }
+
+    fn at_top(&self) -> bool {
+        self.row == 0
+    }
+
+    fn focus_top(&mut self) {
+        self.row = 0;
+        self.settle();
+    }
+
+    fn settle(&mut self) {
+        self.settle_on_game();
+        self.follow = true;
+    }
+}
+
+/// Games wrapped onto lines of tiles, and which one has focus. Drawing
+/// records the scroll position; actions move the focus.
+#[derive(Default)]
+pub struct Grid {
+    games: Vec<i64>,
+    columns: usize,
+    index: usize,
+    /// Whether the user has moved focus. Until then new games land on
+    /// the first tile.
+    touched: bool,
+    /// Scroll so the focused tile is in view on the next frame.
+    pub follow: bool,
+    laid_out: Option<Metrics>,
+    scroll: VScroll,
+    /// A line's height and the distance from one line's top to the
+    /// next, as last laid out.
+    line_height: f32,
+    pitch: f32,
+    last_pointer: Option<egui::Pos2>,
+    touch: Touch,
+    /// The focused tile's animated cover, while it has one.
+    playing: Option<Playing>,
+}
+
+impl Grid {
+    /// Shows `games`, `columns` to a line. Focus stays on the game it
+    /// was on.
+    pub fn set(&mut self, games: &[i64], columns: usize) {
+        let columns = columns.max(1);
+        if games == self.games && columns == self.columns {
+            return;
+        }
+        let focused = self.touched.then(|| self.focused_game()).flatten();
+        // The focused game's line changes with the columns.
+        self.follow |= columns != self.columns;
+        self.games = games.to_vec();
+        self.columns = columns;
+        self.touch.stop();
+        self.index = self.index.min(self.games.len().saturating_sub(1));
+        if let Some(id) = focused
+            && self.focused_game() != Some(id)
+        {
+            self.focus_game(id);
+        }
+    }
+
+    /// Back to the first tile with the list at its top, for games
+    /// that are a new list and not the old one changed.
+    pub fn rewind(&mut self) {
+        self.index = 0;
+        self.touched = false;
+        self.touch.stop();
+        self.scroll = VScroll::default();
+        // Laid out as if for the first time, which starts at the top.
+        self.laid_out = None;
+    }
+
+    fn lines(&self) -> usize {
+        self.games.len().div_ceil(self.columns.max(1))
+    }
+
+    /// How many lines a page moves: those at least partly in view.
+    fn page(&self) -> usize {
+        if self.pitch <= 0.0 {
+            return 1;
+        }
+        let top = self.scroll.offset;
+        let bottom = top + self.scroll.view_height;
+        (0..self.lines())
+            .map(|line| line as f32 * self.pitch)
+            .filter(|line| *line < bottom && line + self.line_height > top)
+            .count()
+            .max(1)
+    }
+}
+
+impl Tiles for Grid {
+    fn focused_game(&self) -> Option<i64> {
+        self.games.get(self.index).copied()
+    }
+
+    fn beside(&self, id: i64, step: i32) -> Option<i64> {
+        if self.focused_game() != Some(id) {
+            return None;
+        }
+        let index = self.index.checked_add_signed(step as isize)?;
+        self.games.get(index).copied()
+    }
+
+    fn focus_tile(&mut self, row: usize, col: usize) {
+        let index = row * self.columns + col;
+        if col < self.columns && index < self.games.len() {
+            self.index = index;
+            self.touched = true;
+        }
+    }
+
+    fn focus_game(&mut self, id: i64) {
+        if let Some(index) = self.games.iter().position(|&g| g == id) {
+            self.index = index;
+            self.touched = true;
+            self.follow = true;
+        }
+    }
+
+    fn move_focus(&mut self, direction: Direction) {
+        if self.games.is_empty() {
+            return;
+        }
+        let columns = self.columns.max(1);
+        let last = self.games.len() - 1;
+        let (line, col) = (self.index / columns, self.index % columns);
+        let last_line = last / columns;
+        // The same column on another line; the last line may be short.
+        let on = |line: usize| (line * columns + col).min(last);
+        self.index = match direction {
+            Direction::Left => self.index - usize::from(col > 0),
+            Direction::Right if col + 1 < columns => (self.index + 1).min(last),
+            Direction::Right => self.index,
+            Direction::Up => on(line.saturating_sub(1)),
+            Direction::Down => on((line + 1).min(last_line)),
+            Direction::PageUp => on(line.saturating_sub(self.page())),
+            Direction::PageDown => on((line + self.page()).min(last_line)),
+            Direction::Top => on(0),
+            Direction::Bottom => on(last_line),
+            Direction::Home => line * columns,
+            Direction::End => (line * columns + columns - 1).min(last),
+        };
+        self.touched = true;
+        self.follow = true;
+    }
+
+    fn at_top(&self) -> bool {
+        self.index < self.columns.max(1)
+    }
+
+    fn focus_top(&mut self) {
+        let last = self.games.len().saturating_sub(1);
+        self.index = (self.index % self.columns.max(1)).min(last);
+        self.follow = true;
+    }
+
+    fn settle(&mut self) {
         self.follow = true;
     }
 }
@@ -860,7 +1139,8 @@ pub fn grid_columns(m: &Metrics, width: f32) -> usize {
     (((width + m.gap) / (m.tile_width + m.gap)).floor() as usize).max(1)
 }
 
-/// Everything the home screen reads while drawing.
+/// Everything a list of game tiles reads while drawing.
+#[derive(Clone, Copy)]
 pub struct LibraryView<'a> {
     pub games: &'a std::collections::HashMap<i64, std::sync::Arc<Game>>,
     pub installed: &'a std::collections::HashSet<i64>,
@@ -872,7 +1152,7 @@ pub struct LibraryView<'a> {
     pub covers: &'a CoverLoader,
     /// Show the vertical scroll bar; a pad or finger has no use for it.
     pub scrollbar: bool,
-    /// Controller focus is in the rows rather than on the toolbar above.
+    /// Controller focus is in the list rather than on the toolbar above.
     pub focused: bool,
 }
 
@@ -903,91 +1183,43 @@ pub fn library(
     let tile_height = cover_height + m.title_height;
     let stride = tile_width + gap;
     let follow = std::mem::take(&mut rows.follow);
-    // The window changed size after the offsets were taken, so the saved
-    // offsets point into a layout that no longer exists. Every length
-    // scales with `m.scale`, so scale them along and hand them to the
-    // areas, then follow the focus once this frame's measurements are in.
-    let relaid = match rows.laid_out {
-        Some(old) if old != *m => {
-            let ratio = m.scale / old.scale;
-            rows.vscroll *= ratio;
+    // The window changed size after the offsets were taken: scale them
+    // along and hand them to the areas, then follow the focus once this
+    // frame's measurements are in.
+    let relaid = match relaid(&mut rows.laid_out, m) {
+        Some(ratio) => {
+            rows.scroll.rescale(ratio);
             for offset in &mut rows.hscroll {
                 *offset *= ratio;
             }
-            rows.vgoal = None;
             rows.hgoal.fill(None);
             rows.follow = true;
             true
         }
-        _ => false,
+        None => false,
     };
-    rows.laid_out = Some(*m);
 
     let viewport_height = ui.available_height();
-    rows.view_height = viewport_height;
+    rows.scroll.view_height = viewport_height;
     let list_rect = ui.available_rect_before_wrap();
     let no_drag = swipe_source();
     let (set_vscroll, set_hscroll) = swipe(ui, rows, list_rect);
-    let mut area = egui::ScrollArea::vertical()
+    let area = egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .scroll_source(no_drag)
         .scroll_bar_visibility(scroll_bar(ui, scrollbar));
     let dt = ui.input(|i| i.stable_dt).min(0.1);
-    let mut sent_vscroll = None;
-    if let Some(offset) = set_vscroll {
-        rows.vgoal = None;
-        area = area.vertical_scroll_offset(offset);
-    } else if relaid {
-        area = area.vertical_scroll_offset(rows.vscroll);
-    } else {
-        if follow && let Some(&(top, height)) = rows.row_spans.get(rows.row) {
-            // A row that is not wholly in view goes to the top, heading and
-            // all, the way console home screens settle on a row. Aligning
-            // its bottom instead would leave the row above it with its
-            // heading cut off. Measured from where the list is heading, so
-            // quick presses stack up instead of restarting from mid-glide.
-            let bottom = top + height;
-            let mut offset = rows.vgoal.unwrap_or(rows.vscroll);
-            if top < offset || bottom > offset + viewport_height {
-                offset = top;
-            }
-            rows.vgoal = Some(offset.max(0.0)).filter(|&goal| goal != rows.vscroll);
-        }
-        if glide(&mut rows.vscroll, &mut rows.vgoal, dt) {
-            area = area.vertical_scroll_offset(rows.vscroll);
-            sent_vscroll = Some(rows.vscroll);
-        }
-    }
+    // A row goes to the top heading and all.
+    let span = rows.row_spans.get(rows.row).copied().filter(|_| follow);
+    let (area, sent_vscroll) = rows.scroll.apply(area, set_vscroll, relaid, span, dt);
 
-    // Only a pointer that moved between two frames takes focus, so the
-    // keyboard keeps it while the mouse rests on a tile, and a window that
-    // opens under the cursor does not start focused on whatever is beneath.
-    let pointer = ui.input(|input| input.pointer.latest_pos());
-    let pointer_moved = matches!((rows.last_pointer, pointer), (Some(a), Some(b)) if a != b)
-        && rows.touch.idle();
-    rows.last_pointer = pointer;
+    let pointer_moved = pointer_moved_since(ui, &mut rows.last_pointer) && rows.touch.idle();
 
-    // Playback follows focus: the focused game's animation, or none.
-    let focused_game = rows.focused_game();
-    let wanted = focused_game
+    let wanted = rows
+        .focused_game()
         .and_then(|id| games.get(&id))
         .and_then(|g| g.animated_cover());
-    if rows.playing.as_ref().map(|p| p.url.as_str()) != wanted {
-        rows.playing = None;
-    }
-    if let Some(url) = wanted
-        && rows.playing.is_none()
-        && let Some(animation) = covers.animation(ui.ctx(), url)
-    {
-        let textures = vec![None; animation.frames.len()];
-        log::debug!("playing {} frames of {url}", animation.frames.len());
-        rows.playing = Some(Playing {
-            url: url.to_string(),
-            animation,
-            started: Instant::now(),
-            textures,
-        });
-    }
+    play(ui.ctx(), covers, &mut rows.playing, wanted);
     let mut playing = rows.playing.take();
 
     let output = area.show(ui, |ui| {
@@ -998,15 +1230,13 @@ pub fn library(
             let section = &rows.sections[row];
             let focused_col = rows.cols[row];
             let is_focused_row = view_focused && row == rows.row;
-            if !rows.grid {
-                ui.allocate_ui(vec2(ui.available_width(), m.header_height), |ui| {
-                    ui.label(
-                        egui::RichText::new(&section.title)
-                            .font(bold(m.section))
-                            .color(if is_focused_row { TEXT } else { DIM }),
-                    );
-                });
-            }
+            ui.allocate_ui(vec2(ui.available_width(), m.header_height), |ui| {
+                ui.label(
+                    egui::RichText::new(&section.title)
+                        .font(bold(m.section))
+                        .color(if is_focused_row { TEXT } else { DIM }),
+                );
+            });
 
             if section.games.is_empty() && section.more {
                 actions.push(Action::MoreGames { row });
@@ -1168,11 +1398,7 @@ pub fn library(
             }
             rows.hmax[row] = (out.content_size.x - out.inner_rect.width()).max(0.0);
             rows.row_spans[row] = (row_top, ui.cursor().top() - list_top - row_top);
-            ui.add_space(if rows.grid {
-                (gap - 2.0 * ring).max(0.0)
-            } else {
-                m.section_gap - m.space(6.0)
-            });
+            ui.add_space(m.section_gap - m.space(6.0));
         }
         // Room under the last row so it can settle at the top like any
         // other, instead of stopping short with the row above it cut off.
@@ -1180,21 +1406,145 @@ pub fn library(
             ui.add_space((viewport_height - height).max(0.0));
         }
     });
-    rows.vscroll = output.state.offset.y;
-    if sent_vscroll.is_some_and(|sent| (sent - output.state.offset.y).abs() > 0.5) {
-        rows.vgoal = None;
-    }
-    if rows.vgoal.is_some() {
-        ui.ctx().request_repaint();
-    }
-    rows.vmax = (output.content_size.y - output.inner_rect.height()).max(0.0);
+    rows.scroll.record(ui.ctx(), &output, sent_vscroll);
     rows.playing = playing;
+}
+
+/// Draws a [`Grid`], which scrolls up and down only.
+pub fn grid(
+    ui: &mut Ui,
+    m: &Metrics,
+    view: LibraryView,
+    grid: &mut Grid,
+    actions: &mut Vec<Action>,
+) {
+    let Metrics {
+        tile_width,
+        gap,
+        ring,
+        ..
+    } = *m;
+    let cover_height = tile_width / COVER_ASPECT;
+    let tile_height = cover_height + m.title_height;
+    let stride = tile_width + gap;
+    // Each line has room for the ring above and below its tiles.
+    let line_height = tile_height + 2.0 * ring;
+    let pitch = tile_height + gap.max(2.0 * ring);
+    grid.line_height = line_height;
+    grid.pitch = pitch;
+    let follow = std::mem::take(&mut grid.follow);
+    // The area remembers its offset from the grid before this one.
+    let first = grid.laid_out.is_none();
+    let relaid = relaid(&mut grid.laid_out, m);
+    if let Some(ratio) = relaid {
+        grid.scroll.rescale(ratio);
+        grid.follow = true;
+    }
+    let view_height = ui.available_height();
+    grid.scroll.view_height = view_height;
+
+    let list_rect = ui.available_rect_before_wrap();
+    let swiped = match grid.touch.step(ui, list_rect, "grid-swipe", |_| None) {
+        Some((1, by, _)) => {
+            if drag_scroll(&mut grid.scroll.offset, by, grid.scroll.max) {
+                grid.touch.fling = egui::Vec2::ZERO;
+            }
+            Some(grid.scroll.offset)
+        }
+        // A sideways swipe has nothing to scroll, or to fling.
+        _ => {
+            grid.touch.fling.x = 0.0;
+            None
+        }
+    };
+    // Its own offset, apart from the tab's list on the same page.
+    let area = egui::ScrollArea::vertical()
+        .id_salt("grid")
+        .auto_shrink([false, false])
+        .scroll_source(swipe_source())
+        .scroll_bar_visibility(scroll_bar(ui, view.scrollbar));
+    let dt = ui.input(|i| i.stable_dt).min(0.1);
+    let columns = grid.columns.max(1);
+    let span = follow.then(|| ((grid.index / columns) as f32 * pitch, line_height));
+    let (area, sent) = grid
+        .scroll
+        .apply(area, swiped, relaid.is_some() || first, span, dt);
+
+    let pointer_moved = pointer_moved_since(ui, &mut grid.last_pointer) && grid.touch.idle();
+
+    let wanted = grid
+        .focused_game()
+        .and_then(|id| view.games.get(&id))
+        .and_then(|g| g.animated_cover());
+    play(ui.ctx(), view.covers, &mut grid.playing, wanted);
+    let mut playing = grid.playing.take();
+
+    let lines = grid.lines();
+    let output = area.show(ui, |ui| {
+        // Room under the last line so it can settle at the top like any
+        // other.
+        let height = lines as f32 * pitch + (view_height - line_height).max(0.0);
+        let (rect, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        // The ring of a tile at either edge reaches into the page margin.
+        ui.set_clip_rect(ui.clip_rect().expand2(vec2(ring, 0.0)));
+        let clip = ui.clip_rect();
+        // Tiles land on the pixels a carousel row's do, which is laid out
+        // from the ring's outer edge.
+        use egui::emath::GuiRounding as _;
+        let pixels = ui.pixels_per_point();
+        let left = (rect.left() - ring).round_to_pixels(pixels) + ring;
+        let first = ((clip.top() - rect.top()) / pitch).floor().max(0.0) as usize;
+        let last = (((clip.bottom() - rect.top()) / pitch).ceil().max(0.0) as usize).min(lines);
+        let shown = first * columns..(last * columns).min(grid.games.len());
+        // Covers a line away load behind the ones shown.
+        let near = first.saturating_sub(1) * columns..((last + 1) * columns).min(grid.games.len());
+        for index in near.filter(|index| !shown.contains(index)) {
+            if let Some(url) = view.games.get(&grid.games[index]).and_then(|g| tile_cover(g)) {
+                view.covers.prefetch(ui.ctx(), url);
+            }
+        }
+        for index in shown {
+            let Some(game) = view.games.get(&grid.games[index]) else {
+                continue;
+            };
+            let (row, col) = (index / columns, index % columns);
+            let rect = Rect::from_min_size(
+                pos2(
+                    left + col as f32 * stride,
+                    (rect.top() + row as f32 * pitch).round_to_pixels(pixels) + ring,
+                ),
+                vec2(tile_width, tile_height),
+            );
+            let response = ui.interact(rect, ui.id().with(("tile", index)), Sense::click());
+            if response.hovered() && pointer_moved {
+                actions.push(Action::FocusTile { row, col });
+            }
+            if response.clicked() {
+                actions.push(Action::FocusTile { row, col });
+                actions.push(Action::Activate);
+            }
+            let focused = view.focused && index == grid.index;
+            let animation = if focused { playing.as_mut() } else { None };
+            let tile = Tile {
+                game,
+                focused,
+                installed: view.installed.contains(&game.id),
+                install: view.installs.get(&game.id),
+                updatable: view.updatable.contains(&game.id),
+                mark: view.marks.and_then(|m| m.get(&game.id).copied()),
+            };
+            draw_tile(ui, m, view.covers, rect, cover_height, tile, animation);
+        }
+    });
+    grid.scroll.record(ui.ctx(), &output, sent);
+    grid.playing = playing;
 }
 
 /// Reads this frame's touch drag and fling, returning the vertical offset
 /// and the (row, offset) to force on the scroll areas, if any.
 fn swipe(ui: &mut Ui, rows: &mut Rows, list_rect: Rect) -> (Option<f32>, Option<(usize, f32)>) {
-    let (vscroll, spans) = (rows.vscroll, &rows.row_spans);
+    let (vscroll, spans) = (rows.scroll.offset, &rows.row_spans);
     let moved = rows.touch.step(ui, list_rect, "home-swipe", |pos| {
         let y = pos.y - list_rect.top() + vscroll;
         spans
@@ -1203,10 +1553,10 @@ fn swipe(ui: &mut Ui, rows: &mut Rows, list_rect: Rect) -> (Option<f32>, Option<
     });
     match moved {
         Some((1, by, _)) => {
-            if drag_scroll(&mut rows.vscroll, by, rows.vmax) {
+            if drag_scroll(&mut rows.scroll.offset, by, rows.scroll.max) {
                 rows.touch.fling = egui::Vec2::ZERO;
             }
-            (Some(rows.vscroll), None)
+            (Some(rows.scroll.offset), None)
         }
         Some((_, by, Some(row))) => {
             if drag_scroll(&mut rows.hscroll[row], by, rows.hmax[row]) {
@@ -4710,7 +5060,8 @@ pub fn downloads(
 
 #[cfg(test)]
 mod tests {
-    use super::{Rows, Section};
+    use super::{Grid, Rows, Section, Tiles};
+    use crate::actions::Direction;
 
     fn section(games: &[i64]) -> Section {
         Section {
@@ -4740,5 +5091,46 @@ mod tests {
         rows.row = 3;
         rows.settle_on_game();
         assert_eq!(rows.row, 3);
+    }
+
+    #[test]
+    fn grid_focus_keeps_its_column_between_lines() {
+        let mut grid = Grid::default();
+        // 1 2 3
+        // 4 5 6
+        // 7
+        grid.set(&[1, 2, 3, 4, 5, 6, 7], 3);
+        assert!(grid.at_top());
+        grid.move_focus(Direction::Right);
+        grid.move_focus(Direction::Right);
+        grid.move_focus(Direction::Right);
+        assert_eq!(grid.focused_game(), Some(3));
+        grid.move_focus(Direction::Down);
+        assert_eq!(grid.focused_game(), Some(6));
+        assert!(!grid.at_top());
+        grid.move_focus(Direction::Down);
+        assert_eq!(grid.focused_game(), Some(7));
+        grid.move_focus(Direction::Left);
+        assert_eq!(grid.focused_game(), Some(7));
+        grid.move_focus(Direction::Up);
+        assert_eq!(grid.focused_game(), Some(4));
+        grid.move_focus(Direction::End);
+        assert_eq!(grid.focused_game(), Some(6));
+        grid.focus_top();
+        assert_eq!(grid.focused_game(), Some(3));
+    }
+
+    #[test]
+    fn grid_focus_stays_on_its_game_when_the_games_change() {
+        let mut grid = Grid::default();
+        grid.set(&[1, 2, 3, 4], 2);
+        grid.focus_tile(1, 1);
+        assert_eq!(grid.focused_game(), Some(4));
+        grid.set(&[9, 4, 1], 3);
+        assert_eq!(grid.focused_game(), Some(4));
+        assert_eq!(grid.beside(4, 1), Some(1));
+        assert_eq!(grid.beside(4, -1), Some(9));
+        grid.set(&[9], 3);
+        assert_eq!(grid.focused_game(), Some(9));
     }
 }
