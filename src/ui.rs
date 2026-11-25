@@ -556,6 +556,11 @@ impl VScroll {
         self.goal = None;
     }
 
+    /// Starts a follow-scroll to `goal`, as near as the list can get.
+    fn head_to(&mut self, goal: f32) {
+        self.goal = Some(goal.clamp(0.0, self.max)).filter(|&goal| goal != self.offset);
+    }
+
     /// Sets `area` up for this frame: at the offset a finger `forced`, at
     /// the saved one after the list was `relaid`, or a step toward the
     /// `follow` span, a top and height to bring into view. Returns the
@@ -604,6 +609,8 @@ impl VScroll {
         sent: Option<f32>,
     ) {
         self.offset = output.state.offset.y;
+        // The area did not land where it was sent: it clamped, so the
+        // goal is out of reach.
         if sent.is_some_and(|sent| (sent - self.offset).abs() > 0.5) {
             self.goal = None;
         }
@@ -2259,16 +2266,14 @@ pub enum DetailScroll {
     End,
 }
 
-/// Where the open game's page is scrolled, eased with [`glide`] the way
-/// the library's rows are. Kept for one opening of a page.
-#[derive(Debug, Default)]
+/// Where the open game's page is scrolled, eased the way the library's
+/// rows are. Kept for one opening of a page.
+#[derive(Default)]
 pub struct PageScroll {
-    vscroll: f32,
-    vgoal: Option<f32>,
+    scroll: VScroll,
     hscroll: f32,
     hgoal: Option<f32>,
-    /// How far the page and the screenshots can scroll, as last laid out.
-    vmax: f32,
+    /// How far the screenshots can scroll, as last laid out.
     hmax: f32,
     /// Where the screenshots were last drawn on screen.
     strip: Option<Rect>,
@@ -2310,44 +2315,41 @@ pub fn game_detail(
         Some(DetailScroll::Screenshots) => page
             .heading_top
             .map(|top| top.min((page.info_bottom - view_height).max(0.0))),
-        Some(DetailScroll::End) => Some(page.vmax),
+        Some(DetailScroll::End) => Some(page.scroll.max),
         Some(DetailScroll::Shot) | None => None,
     };
     if let Some(goal) = goal {
-        page.vgoal = Some(goal.clamp(0.0, page.vmax)).filter(|&goal| goal != page.vscroll);
+        page.scroll.head_to(goal);
     }
     let strip = page.strip.take();
     let page_rect = ui.available_rect_before_wrap();
     let moved = page.touch.step(ui, page_rect, "game-swipe", |pos| {
         strip.is_some_and(|strip| strip.contains(pos)).then_some(0)
     });
-    // A goal already at the offset makes `glide` send it as is.
+    let mut swiped = None;
     match moved {
         Some((1, by, _)) => {
-            if drag_scroll(&mut page.vscroll, by, page.vmax) {
+            if drag_scroll(&mut page.scroll.offset, by, page.scroll.max) {
                 page.touch.fling = egui::Vec2::ZERO;
             }
-            page.vgoal = Some(page.vscroll);
+            swiped = Some(page.scroll.offset);
         }
         Some((_, by, Some(_))) => {
             if drag_scroll(&mut page.hscroll, by, page.hmax) {
                 page.touch.fling = egui::Vec2::ZERO;
             }
+            // A goal already at the offset makes `glide` send it as is.
             page.hgoal = Some(page.hscroll);
         }
         _ => {}
     }
     let dt = ui.input(|i| i.stable_dt).min(0.1);
-    let mut area = egui::ScrollArea::vertical()
+    let area = egui::ScrollArea::vertical()
         .id_salt(("game", visit))
         .auto_shrink([false, false])
         .scroll_source(swipe_source())
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-    let mut sent = None;
-    if glide(&mut page.vscroll, &mut page.vgoal, dt) {
-        area = area.vertical_scroll_offset(page.vscroll);
-        sent = Some(page.vscroll);
-    }
+    let (area, sent) = page.scroll.apply(area, swiped, false, None, dt);
     let output = area.show(ui, |ui| {
         ui.push_id(visit, |ui| {
             let page_top = ui.min_rect().top();
@@ -2381,16 +2383,10 @@ pub fn game_detail(
             page.info_bottom = ui.min_rect().bottom() - page_top;
         })
     });
-    page.vscroll = output.state.offset.y;
-    // The area did not land where it was sent: it clamped, so the goal is
-    // out of reach.
-    if sent.is_some_and(|sent| (sent - output.state.offset.y).abs() > 0.5) {
-        page.vgoal = None;
-    }
-    if page.vgoal.is_some() || page.hgoal.is_some() {
+    page.scroll.record(ui.ctx(), &output, sent);
+    if page.hgoal.is_some() {
         ui.ctx().request_repaint();
     }
-    page.vmax = (output.content_size.y - output.inner_rect.height()).max(0.0);
 }
 
 /// What [`page_info`] draws from.
