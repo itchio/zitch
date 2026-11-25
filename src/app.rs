@@ -2277,6 +2277,10 @@ impl App {
     }
 
     fn drive_shot(&mut self, ctx: &egui::Context) {
+        // A download that failed stays listed, and has nothing left to
+        // wait for.
+        let busy =
+            self.installs.values().any(|i| i.error.is_none()) || !self.running.is_empty();
         let Some(shot) = self.shot.as_mut() else {
             return;
         };
@@ -2307,7 +2311,7 @@ impl App {
             }
             shot.capture_pending = false;
             shot.captured = true;
-            if shot.script.is_empty() && self.installs.is_empty() && self.running.is_empty() {
+            if shot.script.is_empty() && !busy {
                 self.shot = None;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -2348,12 +2352,11 @@ impl App {
 
         // An install the script started runs to the end before the window
         // closes; closing would kill the daemon under it.
-        let settled = loaded && self.installs.is_empty() && self.running.is_empty();
+        let settled = loaded && !busy;
         if settled && shot.settled_at.is_none() {
             shot.settled_at = Some(now);
         }
         let ready = shot.settled_at.is_some_and(|at| now >= at + COVER_GRACE);
-        let busy = !self.installs.is_empty() || !self.running.is_empty();
         if ready || (now >= shot.deadline && !busy) {
             if shot.captured {
                 self.shot = None;
