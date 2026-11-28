@@ -11,8 +11,8 @@ use crate::images::{Animation, CoverLoader, Variant};
 use crate::keyboard::{Key, Keyboard};
 use crate::model::human_size;
 use crate::model::{
-    Cave, Game, GameUpdate, InstallState, LaunchFailure, Mark, Prompt, UploadExt, game_price,
-    human_duration, human_duration_seconds,
+    Cave, Game, GameClassification, GameUpdate, InstallState, LaunchFailure, Mark, Prompt,
+    UploadExt, game_price, human_duration, human_duration_seconds,
 };
 use crate::page_info::PageInfo;
 use crate::playable::{
@@ -26,6 +26,7 @@ use crate::report::{self, Rating, Report, SavedReport};
 pub const BG: Color32 = Color32::from_gray(0x15);
 const TILE_BG: Color32 = Color32::from_gray(0x1e);
 const TILE_HOVER: Color32 = Color32::from_gray(0x2a);
+const EMPTY_COVER_ICON: Color32 = Color32::from_gray(0x40);
 pub const TEXT: Color32 = Color32::from_rgb(0xff, 0xff, 0xf0);
 const ACCENT: Color32 = Color32::from_rgb(0xfa, 0x5c, 0x5c);
 const DIM: Color32 = Color32::from_gray(0xba);
@@ -49,6 +50,8 @@ const FILTER_BORDER: Color32 = Color32::from_rgb(0x84, 0x34, 0x42);
 const LATO_REGULAR: &[u8] = include_bytes!("../assets/fonts/Lato-Regular.ttf");
 const LATO_BOLD: &[u8] = include_bytes!("../assets/fonts/Lato-Bold.ttf");
 const LATO_BLACK: &[u8] = include_bytes!("../assets/fonts/Lato-Black.ttf");
+/// itch.io's empty cover icons, one per classification (make cover-icons).
+const COVER_ICONS: &[u8] = include_bytes!("../assets/fonts/itch-covers.ttf");
 
 /// Lato, the itch app's face, ahead of egui's bundled fonts, which stay
 /// for the glyphs Lato lacks.
@@ -58,6 +61,7 @@ pub fn install_fonts(ctx: &egui::Context) {
         ("lato", LATO_REGULAR),
         ("lato-bold", LATO_BOLD),
         ("lato-black", LATO_BLACK),
+        ("covers", COVER_ICONS),
     ] {
         fonts
             .font_data
@@ -77,6 +81,10 @@ pub fn install_fonts(ctx: &egui::Context) {
         list.extend(fallback.iter().cloned());
         fonts.families.insert(family, list);
     }
+    fonts.families.insert(
+        egui::FontFamily::Name("covers".into()),
+        vec!["covers".into()],
+    );
     ctx.set_fonts(fonts);
 }
 
@@ -1664,16 +1672,7 @@ fn draw_tile(
     };
     if !painted {
         let fill = if focused { TILE_HOVER } else { TILE_BG };
-        ui.painter().rect_filled(cover, radius, fill);
-        // No art: the title stands in for it, wrapped inside the cover.
-        let galley = ui.painter().layout(
-            game.title.clone(),
-            FontId::proportional(m.label),
-            DIM,
-            cover.width() - m.space(24.0),
-        );
-        let pos = cover.center() - galley.size() / 2.0;
-        ui.painter().galley(pos, galley, DIM);
+        paint_empty_cover(ui, Some(game), cover, radius, fill);
     }
     if let Some(mark) = mark {
         let inset = m.space(14.0);
@@ -1747,6 +1746,49 @@ fn tile_cover(game: &Game) -> Option<&str> {
     game.still_cover_url
         .as_deref()
         .or(game.cover_url.as_deref())
+}
+
+/// The icon font's glyph for a classification.
+fn empty_cover_glyph(classification: GameClassification) -> char {
+    use GameClassification as C;
+    match classification {
+        C::Assets => '\u{eac7}',
+        C::Book => '\u{eac8}',
+        C::Comic => '\u{eac9}',
+        C::Game => '\u{eaca}',
+        C::GameMod => '\u{eacb}',
+        C::PhysicalGame => '\u{eacd}',
+        C::Soundtrack => '\u{eace}',
+        C::Tool => '\u{eacf}',
+        C::Other | C::Unknown => '\u{eacc}',
+    }
+}
+
+/// Fills `rect` in place of a cover. A game with no cover art gets its
+/// classification's icon; one whose cover is on the way gets the fill alone.
+fn paint_empty_cover(
+    ui: &Ui,
+    game: Option<&Game>,
+    rect: Rect,
+    radius: CornerRadius,
+    fill: Color32,
+) {
+    ui.painter().rect_filled(rect, radius, fill);
+    let Some(game) = game.filter(|g| tile_cover(g).is_none()) else {
+        return;
+    };
+    // The site draws it 120px tall on a 250px cover.
+    let font = FontId::new(
+        rect.height() * 0.48,
+        egui::FontFamily::Name("covers".into()),
+    );
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        empty_cover_glyph(game.classification),
+        font,
+        EMPTY_COVER_ICON,
+    );
 }
 
 /// Paints the cover cropped to fill `rect`, or returns false while it is
@@ -2431,7 +2473,7 @@ fn game_summary(ui: &mut Ui, m: &Metrics, view: GameView, actions: &mut Vec<Acti
                 || paint_cover(ui, covers, url, Variant::Thumb, cover, radius)
         });
         if !painted {
-            ui.painter().rect_filled(cover, radius, TILE_BG);
+            paint_empty_cover(ui, Some(game), cover, radius, TILE_BG);
         }
         ui.vertical(|ui| {
             ui.set_max_width(width - cover_width - column_gap);
@@ -4988,7 +5030,7 @@ pub fn downloads(
                 if !url.is_some_and(|url| {
                     paint_cover(ui, view.covers, url, Variant::Thumb, thumb, radius)
                 }) {
-                    ui.painter().rect_filled(thumb, radius, TILE_HOVER);
+                    paint_empty_cover(ui, row.game, thumb, radius, TILE_HOVER);
                 }
 
                 // Buttons hug the right edge; the first one is leftmost.
