@@ -1139,7 +1139,11 @@ pub fn search_box(ui: &mut Ui, m: &Metrics, id: egui::Id, query: &mut String) ->
         egui::TextEdit::singleline(query)
             .id(id)
             .frame(egui::Frame::NONE)
-            .hint_text(egui::RichText::new("Search").font(font.clone()).color(DISABLED))
+            .hint_text(
+                egui::RichText::new("Search")
+                    .font(font.clone())
+                    .color(DISABLED),
+            )
             .desired_width(inner.width())
             .font(font),
     );
@@ -1499,8 +1503,7 @@ pub fn grid(
         // Room under the last line so it can settle at the top like any
         // other, and no further: one line has nowhere to scroll.
         let height = lines as f32 * pitch + (view_height - pitch).max(0.0);
-        let (rect, _) =
-            ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         // The ring of a tile at either edge reaches into the page margin.
         ui.set_clip_rect(ui.clip_rect().expand2(vec2(ring, 0.0)));
         let clip = ui.clip_rect();
@@ -1515,7 +1518,11 @@ pub fn grid(
         // Covers a line away load behind the ones shown.
         let near = first.saturating_sub(1) * columns..((last + 1) * columns).min(grid.games.len());
         for index in near.filter(|index| !shown.contains(index)) {
-            if let Some(url) = view.games.get(&grid.games[index]).and_then(|g| tile_cover(g)) {
+            if let Some(url) = view
+                .games
+                .get(&grid.games[index])
+                .and_then(|g| tile_cover(g))
+            {
                 view.covers.prefetch(ui.ctx(), url);
             }
         }
@@ -3482,74 +3489,82 @@ pub fn prompt(
     prompt: &Prompt,
     actions: &mut Vec<Action>,
 ) {
-    modal(ctx, m, screen, page, "prompt", actions, |ui, actions, budget| {
-        // The dialog never outgrows the screen: under the title, the body
-        // and the choices scroll together inside what is left of it.
-        let top = ui.cursor().top();
-        ui.label(
-            egui::RichText::new(&prompt.title)
-                .font(bold(m.dialog))
-                .color(TEXT),
-        );
-        ui.add_space(m.space(10.0));
-        let moved = pointer_moved(ui);
-        let rest = budget - (ui.cursor().top() - top);
-        modal_rest(ui, m, rest, "content", |ui| {
-            if let Some((line, fraction)) = &prompt.progress {
-                ui.label(
-                    egui::RichText::new(line)
-                        .font(FontId::proportional(m.caption))
-                        .color(ACCENT),
-                );
-                ui.add_space(m.space(8.0));
-                let (bar, _) = ui.allocate_exact_size(
-                    vec2(ui.available_width(), progress_height(m)),
-                    Sense::hover(),
-                );
-                progress_bar(ui, bar, *fraction);
-                ui.add_space(m.space(14.0));
-            }
-            if !prompt.body.is_empty() {
-                ui.label(
-                    egui::RichText::new(&prompt.body)
-                        .font(FontId::proportional(m.caption))
-                        .color(DIM),
-                );
-                ui.add_space(m.space(18.0));
-            }
-            // Room for the focus ring, painted outside the pill.
-            ui.add_space(m.ring);
-            let choices = |ui: &mut Ui| {
-                ui.spacing_mut().item_spacing = m.space(1.0) * vec2(12.0, 10.0);
-                for (index, label) in prompt.choices.iter().enumerate() {
-                    let focused = index == prompt.focus;
-                    let primary = prompt.primary == Some(index);
-                    let response = match prompt.details.get(index) {
-                        Some(detail) => choice_card(ui, m, label, detail, focused),
-                        None => pill(ui, m, label, focused, primary),
-                    };
-                    if focused {
-                        ui.scroll_to_rect(response.rect.expand(m.ring), None);
-                    }
-                    if takes_focus(&response, moved, focused) {
-                        actions.push(Action::PromptFocus(index));
-                    }
-                    if response.clicked() {
-                        actions.push(Action::Answer {
-                            prompt: prompt.id,
-                            choice: Some(index),
-                        });
-                    }
+    modal(
+        ctx,
+        m,
+        screen,
+        page,
+        "prompt",
+        actions,
+        |ui, actions, budget| {
+            // The dialog never outgrows the screen: under the title, the body
+            // and the choices scroll together inside what is left of it.
+            let top = ui.cursor().top();
+            ui.label(
+                egui::RichText::new(&prompt.title)
+                    .font(bold(m.dialog))
+                    .color(TEXT),
+            );
+            ui.add_space(m.space(10.0));
+            let moved = pointer_moved(ui);
+            let rest = budget - (ui.cursor().top() - top);
+            modal_rest(ui, m, rest, "content", |ui| {
+                if let Some((line, fraction)) = &prompt.progress {
+                    ui.label(
+                        egui::RichText::new(line)
+                            .font(FontId::proportional(m.caption))
+                            .color(ACCENT),
+                    );
+                    ui.add_space(m.space(8.0));
+                    let (bar, _) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), progress_height(m)),
+                        Sense::hover(),
+                    );
+                    progress_bar(ui, bar, *fraction);
+                    ui.add_space(m.space(14.0));
                 }
-            };
-            if prompt.stacked {
-                ui.vertical(choices);
-            } else {
-                ui.horizontal_wrapped(choices);
-            }
-            ui.add_space(m.ring);
-        });
-    });
+                if !prompt.body.is_empty() {
+                    ui.label(
+                        egui::RichText::new(&prompt.body)
+                            .font(FontId::proportional(m.caption))
+                            .color(DIM),
+                    );
+                    ui.add_space(m.space(18.0));
+                }
+                // Room for the focus ring, painted outside the pill.
+                ui.add_space(m.ring);
+                let choices = |ui: &mut Ui| {
+                    ui.spacing_mut().item_spacing = m.space(1.0) * vec2(12.0, 10.0);
+                    for (index, label) in prompt.choices.iter().enumerate() {
+                        let focused = index == prompt.focus;
+                        let primary = prompt.primary == Some(index);
+                        let response = match prompt.details.get(index) {
+                            Some(detail) => choice_card(ui, m, label, detail, focused),
+                            None => pill(ui, m, label, focused, primary),
+                        };
+                        if focused {
+                            ui.scroll_to_rect(response.rect.expand(m.ring), None);
+                        }
+                        if takes_focus(&response, moved, focused) {
+                            actions.push(Action::PromptFocus(index));
+                        }
+                        if response.clicked() {
+                            actions.push(Action::Answer {
+                                prompt: prompt.id,
+                                choice: Some(index),
+                            });
+                        }
+                    }
+                };
+                if prompt.stacked {
+                    ui.vertical(choices);
+                } else {
+                    ui.horizontal_wrapped(choices);
+                }
+                ui.add_space(m.ring);
+            });
+        },
+    );
 }
 
 /// How a game runs here, as the player reports it: a rating, then what
@@ -3710,98 +3725,106 @@ pub fn report(
     view: &ReportView,
     actions: &mut Vec<Action>,
 ) {
-    modal(ctx, m, screen, page, "report", actions, |ui, actions, budget| {
-        let top = ui.cursor().top();
-        let title = if view.picked {
-            view.draft.rating.label()
-        } else {
-            "How did it run?"
-        };
-        ui.label(egui::RichText::new(title).font(bold(m.dialog)).color(TEXT));
-        ui.add_space(m.space(4.0));
-        let subtitle = if view.picked && view.draft.rating.asks_flags() {
-            "What went wrong?"
-        } else {
-            view.game.as_str()
-        };
-        subtle_truncated(ui, m, subtitle);
-        ui.add_space(m.space(10.0));
-        // The note stays in view under the scrolling rows.
-        let note = "Includes device details and the game's error output.";
-        let note_height = m.caption + m.space(14.0);
-        let rest = budget - (ui.cursor().top() - top) - note_height;
-        let moved = pointer_moved(ui);
-        let mut row_response = |response: egui::Response, index: usize| {
-            if takes_focus(&response, moved, index == view.focus) {
-                actions.push(Action::ReportFocus(index));
-            }
-            if response.clicked() {
-                actions.push(Action::ReportFocus(index));
-                actions.push(Action::Activate);
-            }
-        };
-        modal_rest(ui, m, rest, ("report", view.picked), |ui| {
-            ui.add_space(m.ring);
-            if !view.picked {
-                ui.spacing_mut().item_spacing = m.space(1.0) * vec2(12.0, 10.0);
-                for (index, rating) in Rating::ALL.iter().enumerate() {
-                    let focused = index == view.focus;
-                    let response = ui
-                        .horizontal(|ui| {
-                            ui.add_space(m.ring);
-                            pill(ui, m, rating.label(), focused, false)
-                        })
-                        .inner;
-                    if focused {
-                        ui.scroll_to_rect(response.rect.expand(m.ring), None);
-                    }
-                    row_response(response, index);
-                }
+    modal(
+        ctx,
+        m,
+        screen,
+        page,
+        "report",
+        actions,
+        |ui, actions, budget| {
+            let top = ui.cursor().top();
+            let title = if view.picked {
+                view.draft.rating.label()
             } else {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let mut index = 0;
-                if view.draft.rating.asks_flags() {
-                    for group in report::FLAG_GROUPS {
-                        group_heading(ui, m, group.label);
-                        for flag in group.flags {
-                            let checked = view.draft.flags.contains(&flag.id);
-                            let response = check_row(
-                                ui,
-                                m,
-                                ("flag", index),
-                                flag.label,
-                                checked,
-                                index == view.focus,
-                            );
-                            row_response(response, index);
-                            index += 1;
-                        }
-                    }
-                    ui.add_space(m.space(16.0));
+                "How did it run?"
+            };
+            ui.label(egui::RichText::new(title).font(bold(m.dialog)).color(TEXT));
+            ui.add_space(m.space(4.0));
+            let subtitle = if view.picked && view.draft.rating.asks_flags() {
+                "What went wrong?"
+            } else {
+                view.game.as_str()
+            };
+            subtle_truncated(ui, m, subtitle);
+            ui.add_space(m.space(10.0));
+            // The note stays in view under the scrolling rows.
+            let note = "Includes device details and the game's error output.";
+            let note_height = m.caption + m.space(14.0);
+            let rest = budget - (ui.cursor().top() - top) - note_height;
+            let moved = pointer_moved(ui);
+            let mut row_response = |response: egui::Response, index: usize| {
+                if takes_focus(&response, moved, index == view.focus) {
+                    actions.push(Action::ReportFocus(index));
                 }
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = m.space(12.0);
-                    ui.add_space(m.ring);
-                    for (offset, label) in ["Send", "Cancel"].iter().enumerate() {
-                        let row = index + offset;
-                        let focused = row == view.focus;
-                        let response = pill(ui, m, label, focused, offset == 0);
+                if response.clicked() {
+                    actions.push(Action::ReportFocus(index));
+                    actions.push(Action::Activate);
+                }
+            };
+            modal_rest(ui, m, rest, ("report", view.picked), |ui| {
+                ui.add_space(m.ring);
+                if !view.picked {
+                    ui.spacing_mut().item_spacing = m.space(1.0) * vec2(12.0, 10.0);
+                    for (index, rating) in Rating::ALL.iter().enumerate() {
+                        let focused = index == view.focus;
+                        let response = ui
+                            .horizontal(|ui| {
+                                ui.add_space(m.ring);
+                                pill(ui, m, rating.label(), focused, false)
+                            })
+                            .inner;
                         if focused {
                             ui.scroll_to_rect(response.rect.expand(m.ring), None);
                         }
-                        row_response(response, row);
+                        row_response(response, index);
                     }
-                });
-            }
-            ui.add_space(m.ring);
-        });
-        ui.add_space(m.space(10.0));
-        ui.label(
-            egui::RichText::new(note)
-                .font(FontId::proportional(m.caption))
-                .color(DIM),
-        );
-    });
+                } else {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let mut index = 0;
+                    if view.draft.rating.asks_flags() {
+                        for group in report::FLAG_GROUPS {
+                            group_heading(ui, m, group.label);
+                            for flag in group.flags {
+                                let checked = view.draft.flags.contains(&flag.id);
+                                let response = check_row(
+                                    ui,
+                                    m,
+                                    ("flag", index),
+                                    flag.label,
+                                    checked,
+                                    index == view.focus,
+                                );
+                                row_response(response, index);
+                                index += 1;
+                            }
+                        }
+                        ui.add_space(m.space(16.0));
+                    }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = m.space(12.0);
+                        ui.add_space(m.ring);
+                        for (offset, label) in ["Send", "Cancel"].iter().enumerate() {
+                            let row = index + offset;
+                            let focused = row == view.focus;
+                            let response = pill(ui, m, label, focused, offset == 0);
+                            if focused {
+                                ui.scroll_to_rect(response.rect.expand(m.ring), None);
+                            }
+                            row_response(response, row);
+                        }
+                    });
+                }
+                ui.add_space(m.ring);
+            });
+            ui.add_space(m.space(10.0));
+            ui.label(
+                egui::RichText::new(note)
+                    .font(FontId::proportional(m.caption))
+                    .color(DIM),
+            );
+        },
+    );
 }
 
 /// A game's page as a QR code, to open on a phone.
@@ -4729,7 +4752,13 @@ pub fn keyboard(
             Key::Delete => ("Del".to_string(), bold(m.button)),
             Key::Done => ("Done".to_string(), bold(m.button)),
         };
-        painter.text(rect.center(), egui::Align2::CENTER_CENTER, label, font, TEXT);
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            label,
+            font,
+            TEXT,
+        );
     }
 }
 

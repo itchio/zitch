@@ -2279,8 +2279,7 @@ impl App {
     fn drive_shot(&mut self, ctx: &egui::Context) {
         // A download that failed stays listed, and has nothing left to
         // wait for.
-        let busy =
-            self.installs.values().any(|i| i.error.is_none()) || !self.running.is_empty();
+        let busy = self.installs.values().any(|i| i.error.is_none()) || !self.running.is_empty();
         let Some(shot) = self.shot.as_mut() else {
             return;
         };
@@ -3474,7 +3473,11 @@ impl App {
             if !self.rows_empty() {
                 hints.push((vec![Glyph::Confirm], "Results".to_string()));
             }
-            let back = if self.query.is_empty() { "Back" } else { "Clear" };
+            let back = if self.query.is_empty() {
+                "Back"
+            } else {
+                "Clear"
+            };
             hints.push((vec![Glyph::Back], back.to_string()));
             return hints;
         }
