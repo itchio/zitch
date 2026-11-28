@@ -26,7 +26,7 @@ help:
 	@echo "make check        formatting, lints and tests, as CI runs them"
 	@echo "make clean        remove build output"
 	@echo "make sync-butler  regenerate src/butlerd/types.rs from \$$BUTLER_DIR ($(BUTLER_DIR))"
-	@echo "make handheld     cross-compile the SDL host for muOS handhelds (make handheld-sysroot once first; see handheld/README.md)"
+	@echo "make handheld     cross-compile the SDL host for arm64 Linux handhelds (make handheld-sysroot once first; see handheld/README.md)"
 	@echo "make handheld-gl4es   cross-compile gl4es, the libGL Linux builds get on the device"
 	@echo "make handheld-deploy  copy it into the muOS Applications menu over ssh (HANDHELD=root@<ip>)"
 	@echo "make handheld-shot    run it on the device headlessly and fetch a screenshot (HANDHELD=root@<ip>)"
@@ -252,7 +252,7 @@ $(HANDHELD_BUTLER)/butler:
 	cd $(HANDHELD_BUTLER) && unzip -oq butler.zip && rm butler.zip
 	chmod +x $(HANDHELD_BUTLER)/butler
 
-# The files both packages carry: the binary, the SDL shim, butler, LÖVE and gl4es.
+# The files every package carries: the binary, the SDL shim, butler, LÖVE and gl4es.
 STAGE = target/handheld-stage
 handheld-stage: handheld $(HANDHELD_BUTLER)/butler $(HANDHELD_LOVE)/love $(HANDHELD_GL4ES)/libGL.so.1
 	rm -rf $(STAGE)
