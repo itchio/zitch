@@ -118,14 +118,9 @@ pub(super) fn launch_love(
     let dir = love.binary.parent().unwrap_or(Path::new("/"));
     let game_env = game_env();
     let mut command = Command::new(&love.binary);
+    command.arg(path).args(args).current_dir(dir);
+    set_home(&mut command, firmware().and_then(|f| f.game_home()));
     command
-        .arg(path)
-        .args(args)
-        .current_dir(dir)
-        .env_remove("HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .env_remove("XDG_CACHE_HOME")
-        .env_remove("XDG_DATA_HOME")
         .envs(game_env.iter().map(|(name, value)| (name, value)))
         // Asks for ES outright, so the shim never has to interpret
         // the desktop probes LÖVE makes first otherwise.
@@ -159,6 +154,20 @@ pub(super) fn launch_love(
     Ok(())
 }
 
+/// Takes zitch's own directories out of a game's environment, so it
+/// doesn't keep its files among ours, and gives it the home the firmware
+/// has for games. LÖVE saves under `HOME`.
+fn set_home(command: &mut Command, home: Option<PathBuf>) {
+    command
+        .env_remove("HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_CACHE_HOME")
+        .env_remove("XDG_DATA_HOME");
+    if let Some(home) = home {
+        command.env("HOME", home);
+    }
+}
+
 /// LÖVE's own libraries first, then whatever the game environments add.
 fn love_lib_path(
     libs: &Path,
@@ -175,4 +184,38 @@ fn love_lib_path(
         dirs.extend(std::env::split_paths(rest));
     }
     std::env::join_paths(&dirs).unwrap_or_else(|_| libs.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use super::*;
+
+    /// What the command will do with a variable: `Some(None)` is removed.
+    fn var<'a>(command: &'a Command, name: &str) -> Option<Option<&'a OsStr>> {
+        command
+            .get_envs()
+            .find(|(key, _)| *key == OsStr::new(name))
+            .map(|(_, value)| value)
+    }
+
+    #[test]
+    fn a_game_is_given_the_firmwares_home() {
+        let mut command = Command::new("love");
+        set_home(&mut command, Some(PathBuf::from("/data/home")));
+        assert_eq!(var(&command, "HOME"), Some(Some(OsStr::new("/data/home"))));
+        for name in ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"] {
+            assert_eq!(var(&command, name), Some(None), "{name}");
+        }
+    }
+
+    #[test]
+    fn without_one_ours_is_only_taken_away() {
+        let mut command = Command::new("love");
+        set_home(&mut command, None);
+        for name in ["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"] {
+            assert_eq!(var(&command, name), Some(None), "{name}");
+        }
+    }
 }

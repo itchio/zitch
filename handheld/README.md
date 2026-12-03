@@ -151,7 +151,9 @@ firmware's is filtered out with the reason, which becomes the failure message
 when nothing else can run.
 
 Each runtime is launched without zitch's `HOME` and `XDG_*` variables so it
-uses the firmware's config directory rather than zitch's. Quitting a ROM from
+uses the firmware's config directory rather than zitch's. A LÖVE game is given
+the `HOME` the firmware has for games, where it keeps its saves: `/data/home`
+on BananaOS, the root user's own on the others. Quitting a ROM from
 zitch signals the emulator's process group while sparing the firmware's launch
 script so it can finish its housekeeping; any process still alive three seconds
 after `SIGTERM` is sent `SIGKILL` (muOS's `muxretro`, for instance, ignores

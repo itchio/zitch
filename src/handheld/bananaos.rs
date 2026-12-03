@@ -39,6 +39,10 @@ const BACKLIGHTS: &str = "/sys/class/backlight";
 /// Where the menu's games have HOME.
 const HOME: &str = "/";
 
+/// Where `run-port` gives a port HOME, and so where a LÖVE game keeps
+/// its saves. The root user's own home is on the read-only system image.
+const PORT_HOME: &str = "/data/home";
+
 /// What `run-port` and our launch script set for zitch that a game
 /// started by the menu doesn't have.
 const PORT_ENV: &[&str] = &[
@@ -340,6 +344,10 @@ impl Firmware for BananaOs {
         true
     }
 
+    fn game_home(&self) -> Option<PathBuf> {
+        Some(PathBuf::from(PORT_HOME))
+    }
+
     /// The menu's idle dimming stops while a port runs, so zitch switches
     /// both backlights itself.
     fn screens_lit(&self, lit: bool) {
@@ -419,6 +427,11 @@ run = /usr/libexec/banana/run-retroarch mgba %ROM%
         let nds = &systems["nds"];
         assert_eq!(nds.core, "run-nds");
         assert!(!systems.contains_key("files"));
+    }
+
+    #[test]
+    fn love_games_save_where_ports_do() {
+        assert_eq!(BananaOs.game_home(), Some(PathBuf::from("/data/home")));
     }
 
     #[test]

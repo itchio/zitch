@@ -80,6 +80,12 @@ pub trait Firmware: Sync {
     /// What it adds to a game's environment.
     fn game_env(&self, _env: &mut Vec<(String, OsString)>) {}
 
+    /// `HOME` for a LÖVE game, which keeps its saves under it. With
+    /// none the game has the home of the user it runs as.
+    fn game_home(&self) -> Option<PathBuf> {
+        None
+    }
+
     /// A game has the screen, with this pid.
     fn game_started(&self, _pid: u32) {}
 
