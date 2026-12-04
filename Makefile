@@ -1,4 +1,4 @@
-.PHONY: cover-icons handheld-host build release run run-verbose run-handheld run-tv shot shots shots-baseline shots-check check fmt clean help sync-butler handheld handheld-sysroot handheld-deploy handheld-shot handheld-love handheld-glyph handheld-gl4es handheld-stage handheld-muxapp handheld-port handheld-port-install handheld-sdl-procs spruce-icon spruce-deploy spruce-shot spruce-app bananaos-deploy bananaos-shot run-sdl shim-check
+.PHONY: cover-icons handheld-host build release run run-verbose run-handheld run-tv shot shots shots-baseline shots-check check fmt clean help sync-butler handheld handheld-sysroot handheld-deploy handheld-shot handheld-love handheld-glyph handheld-gl4es handheld-stage handheld-muxapp handheld-port handheld-port-install handheld-sdl-procs spruce-icon spruce-deploy spruce-shot spruce-app bananaos-app bananaos-deploy bananaos-shot run-sdl shim-check
 
 # Extra flags for the app, e.g. make run ARGS="--api-key-file ~/.itch-key"
 ARGS ?=
@@ -40,7 +40,8 @@ help:
 	@echo "make spruce-deploy    copy it into the spruceOS App folder over ssh (HANDHELD=<host>)"
 	@echo "make spruce-shot      run it on a spruceOS device from its menu and fetch a screenshot"
 	@echo "make spruce-app       package it as target/zitch-spruce.zip, a spruceOS app folder"
-	@echo "make bananaos-deploy  copy it into BananaOS's Ports over ssh (HANDHELD=root@<ip>)"
+	@echo "make bananaos-app     package target/zitch-bananaos.zip for BananaOS's Store"
+	@echo "make bananaos-deploy  install it on a BananaOS device through its Store over ssh (HANDHELD=root@<ip>)"
 	@echo "make bananaos-shot    run it on a BananaOS device from its menu and fetch a screenshot"
 	@echo "make run-sdl      the SDL host on the desktop"
 	@echo
@@ -352,12 +353,11 @@ spruce-app: handheld-stage $(SPRUCE_ICON)
 
 # --- BananaOS ----------------------------------------------------------------
 # The same binary: BananaOS's glibc (2.41) and SDL2 (2.32) are newer than
-# the muOS sysroot's. Every script in roms/ports is a Ports entry, run by
-# /usr/libexec/banana/run-port, which hands it the top screen; the app
-# folder sits beside it.
-BANANA_PORTS = /data/roms/ports
-BANANA_APP = $(BANANA_PORTS)/zitch
-BANANA_SCRIPT = itch.io.sh
+# the muOS sysroot's. zitch is a Store app: the Store unpacks the app
+# folder into /data/store/apps and writes its tile on the Apps shelf, which
+# /usr/libexec/banana/run-store-app runs (see handheld/README.md).
+BANANA_APP = /data/store/apps/zitch
+BANANA_TILE = /data/store/tiles/itch.io.sh
 BANANA_DIR = handheld/bananaos
 # dropbear has no sftp-server, so scp speaks the legacy protocol.
 BANANA_SCP = scp -O -q
@@ -378,31 +378,47 @@ $(HANDHELD_MODPLUG)/libmodplug.so.1:
 	cp $(HANDHELD_MODPLUG)/deb/usr/lib/aarch64-linux-gnu/libmodplug.so.1.0.0 $(HANDHELD_MODPLUG)/libmodplug.so.1
 	rm -rf $(HANDHELD_MODPLUG)/deb
 
-# The entry's art on the Ports shelf: the menu reads media/box/<name>.png
-# beside the script. The glyph in white on itch.io red.
+# The tile's art on the Apps shelf: the glyph in white on itch.io red.
 BANANA_BOX = target/zitch-bananaos-box.png
+# ImageMagick 6 has no magick command.
+MAGICK ?= $(shell command -v magick || echo convert)
 $(BANANA_BOX): handheld/glyph.svg
 	sed 's|fill="#000"|fill="#fff"|' $< | rsvg-convert -w 1024 -h 1024 \
-		| magick png:- -trim +repage -resize 360x360 -background '#fa5c5c' -gravity center -extent 512x512 $@
+		| $(MAGICK) png:- -trim +repage -resize 360x360 -background '#fa5c5c' -gravity center -extent 512x512 $@
 
-# Uploads into a fresh directory and swaps it in, so a running zitch (and
-# its butler) keeps the files it has open instead of failing the copy with
-# "Text file busy"; it runs the old build until restarted. The log and the
-# args file aren't the stage's and move across.
-bananaos-deploy: handheld-host handheld-stage $(HANDHELD_MODPLUG)/libmodplug.so.1 $(BANANA_BOX)
-	ssh $(HANDHELD) 'rm -rf $(BANANA_APP).new && mkdir -p $(BANANA_APP) $(BANANA_APP).new $(BANANA_PORTS)/media/box'
-	$(BANANA_SCP) -r $(STAGE)/* $(HANDHELD):$(BANANA_APP).new/
-	$(BANANA_SCP) $(HANDHELD_MODPLUG)/libmodplug.so.1 $(HANDHELD):$(BANANA_APP).new/libs/
-	ssh $(HANDHELD) 'for f in zitch.log args; do [ -e $(BANANA_APP)/$$f ] && cp -p $(BANANA_APP)/$$f $(BANANA_APP).new/; done; \
-		mv $(BANANA_APP) $(BANANA_APP).old && mv $(BANANA_APP).new $(BANANA_APP) && rm -rf $(BANANA_APP).old || exit 1; \
-		pidof zitch >/dev/null && echo "zitch is running the old build until restarted" || true'
-	$(BANANA_SCP) $(BANANA_DIR)/$(BANANA_SCRIPT) $(HANDHELD):$(BANANA_PORTS)/
-	$(BANANA_SCP) $(BANANA_BOX) $(HANDHELD):$(BANANA_PORTS)/media/box/$(basename $(BANANA_SCRIPT)).png
+# The app folder as a zip for the Store, with app.json saying how it is
+# laid out. The Store writes the folder's VERSION from the release's tag.
+BANANA_ZIP = target/zitch-bananaos.zip
+bananaos-app: handheld-stage $(HANDHELD_MODPLUG)/libmodplug.so.1 $(BANANA_BOX)
+	rm -rf target/bananaos-app $(BANANA_ZIP)
+	mkdir -p target/bananaos-app
+	cp -r $(STAGE) target/bananaos-app/zitch
+	cp $(HANDHELD_MODPLUG)/libmodplug.so.1 target/bananaos-app/zitch/libs/
+	cp $(BANANA_DIR)/launch.sh $(BANANA_DIR)/app.json target/bananaos-app/zitch/
+	cp $(BANANA_BOX) target/bananaos-app/zitch/itch.io.png
+	chmod +x target/bananaos-app/zitch/launch.sh
+	cd target/bananaos-app && zip -rq ../zitch-bananaos.zip zitch
+	@ls -lh $(BANANA_ZIP) | awk '{print "$(BANANA_ZIP): " $$5}'
 
-# Launch it the way a menu pick does: banana-ui starts the game whose path
+# The Store's package manager installs the zip, from a catalog that names
+# the uploaded file, so a deploy lands as a Store install does. It swaps
+# the folder in, and a running zitch keeps the old build until restarted.
+# --version installs over the same version.
+BANANA_TMP = /data/zitch-deploy
+BANANA_VERSION = $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+BANANA_STORE = RNDS_STORE_PLATFORM=banana RNDS_STORE_DATA=$(BANANA_TMP) /usr/share/banana/apps/store/rocknixds-store
+bananaos-deploy: handheld-host bananaos-app
+	ssh $(HANDHELD) 'rm -rf $(BANANA_TMP) && mkdir -p $(BANANA_TMP)'
+	$(BANANA_SCP) $(BANANA_ZIP) $(HANDHELD):$(BANANA_TMP)/zitch.zip
+	printf '{"schema":1,"apps":[{"id":"zitch","name":"itch.io","release":{"url":"file://%s/zitch.zip","version":"%s","sha256":"%s"}}]}' \
+		$(BANANA_TMP) $(BANANA_VERSION) $$(sha256sum $(BANANA_ZIP) | cut -d" " -f1) \
+		| ssh $(HANDHELD) 'cat > $(BANANA_TMP)/catalog.json; $(BANANA_STORE) install zitch --version $(BANANA_VERSION); status=$$?; rm -rf $(BANANA_TMP); \
+		pidof zitch >/dev/null && echo "zitch is running the old build until restarted"; exit $$status'
+
+# Launch it the way a menu pick does: banana-ui starts the entry whose path
 # is written to /run/banana/launch (its hook for testing over ssh); fetch
 # the screenshot to /tmp/zitch-bananaos.png.
-BANANA_LAUNCH = pidof banana-ui >/dev/null || { echo "the BananaOS menu is not running"; exit 1; }; echo $(BANANA_PORTS)/$(BANANA_SCRIPT) > /run/banana/launch
+BANANA_LAUNCH = pidof banana-ui >/dev/null || { echo "the BananaOS menu is not running"; exit 1; }; echo $(BANANA_TILE) > /run/banana/launch
 bananaos-shot: bananaos-deploy
 	echo "--screenshot /tmp/zitch.png $(ARGS)" | ssh $(HANDHELD) '$(call SHOT_RUN,$(BANANA_LAUNCH),$(BANANA_APP))'
 	$(BANANA_SCP) $(HANDHELD):/tmp/zitch.png /tmp/zitch-bananaos.png

@@ -125,13 +125,13 @@ jobs:
       - name: Build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsdl2-dev zip librsvg2-bin
+          sudo apt-get install -y libsdl2-dev zip librsvg2-bin imagemagick
       - name: Version
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version=${GITHUB_REF_NAME#v}; else version=${GITHUB_SHA::7}; fi
           echo "ZITCH_VERSION=$version" >> "$GITHUB_ENV"
       # all bundle butler and LÖVE
-      - run: make handheld-muxapp handheld-port spruce-app
+      - run: make handheld-muxapp handheld-port spruce-app bananaos-app
       # check the binary will still load on the firmwares' glibc 2.38
       - name: glibc check
         run: |
@@ -144,6 +144,7 @@ jobs:
           cp target/zitch.muxapp dist/zitch-$ZITCH_VERSION-muos.muxapp
           cp target/zitch.zip dist/zitch-$ZITCH_VERSION-portmaster.zip
           cp target/zitch-spruce.zip dist/zitch-$ZITCH_VERSION-spruce.zip
+          cp target/zitch-bananaos.zip dist/zitch-$ZITCH_VERSION-bananaos.zip
       - uses: actions/upload-artifact@v4
         with:
           name: zitch-handheld

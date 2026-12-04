@@ -1,6 +1,6 @@
 //! BananaOS (RG DS, RG DS Plus): detected by its os-release and its
 //! port launcher, so a Banana card mounted on a desktop is not one. zitch
-//! runs there as a Ports entry, through `run-port`. The menu's systems
+//! runs there as a Store app, through `run-store-app`. The menu's systems
 //! are sections of `systems.conf`, each with the command line that starts
 //! a game (`run = /usr/libexec/banana/run-retroarch gpsp %ROM%`), and a
 //! game is started here the way the menu starts it.
@@ -15,7 +15,7 @@ use super::*;
 
 const OS_RELEASE: &str = "/etc/os-release";
 
-/// What runs every Ports entry, zitch among them.
+/// What runs every Ports entry.
 const RUN_PORT: &str = "/usr/libexec/banana/run-port";
 
 /// The menu's systems: the image's, with the card's merged over them at
@@ -30,8 +30,8 @@ const VERSION: &str = "/etc/banana/version";
 const PERF: &str = "/usr/bin/banana-perf";
 const PORT_PERF: &str = "performance";
 
-/// The backlight `run-port` turned off for the panel a port doesn't draw
-/// on, which bananad keeps off after a wake.
+/// The backlight our launch script turned off, as `run-port` does for the
+/// panel a port doesn't draw on, which bananad keeps off after a wake.
 const PANEL_OFF: &str = "/run/banana/panel-off";
 
 const BACKLIGHTS: &str = "/sys/class/backlight";
@@ -43,7 +43,8 @@ const HOME: &str = "/";
 /// its saves. The root user's own home is on the read-only system image.
 const PORT_HOME: &str = "/data/home";
 
-/// What `run-port` and our launch script set for zitch that a game
+/// What the menu's launchers (`run-store-app`, `run-port`) and our launch
+/// script set for zitch that a game
 /// started by the menu doesn't have.
 const PORT_ENV: &[&str] = &[
     "XDG_CONFIG_HOME",
@@ -177,7 +178,7 @@ fn set_perf(perf: &str) {
 /// lit it.
 static OWN_PANEL: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 
-/// The panel `run-port` darkened, lit while a game has the screens (a DS
+/// The panel our launch script darkened, lit while a game has the screens (a DS
 /// game draws on both) and dark again after.
 struct OtherPanel(Option<PathBuf>);
 
@@ -187,7 +188,7 @@ impl OtherPanel {
     }
 }
 
-/// Lights the panel `run-port` darkened and returns its backlight. With
+/// Lights the panel our launch script darkened and returns its backlight. With
 /// the file gone, bananad leaves the panel lit after a wake.
 fn light_other_panel() -> Option<PathBuf> {
     let backlight = std::fs::read_to_string(PANEL_OFF)
@@ -307,7 +308,7 @@ impl Firmware for BananaOs {
     ) -> Result<()> {
         launch_rom(system, rom, env)
     }
-    /// The bottom panel. `run-port` lights it again when zitch exits.
+    /// The bottom panel. Our launch script lights it again when zitch exits.
     fn second_screen(&self) -> bool {
         // A run that was killed while idle left the backlights off.
         self.screens_lit(true);

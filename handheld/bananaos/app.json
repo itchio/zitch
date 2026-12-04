@@ -1,0 +1,10 @@
+{
+ "id": "zitch",
+ "check": "zitch",
+ "executable": ["zitch", "butler", "love"],
+ "keep": ["zitch.log", "args"],
+ "entry": "itch.io.sh",
+ "launch": "launch.sh",
+ "media": { "image": "itch.io.png" },
+ "ports": false
+}

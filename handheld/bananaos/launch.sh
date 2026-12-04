@@ -1,13 +1,13 @@
 #!/bin/bash
-# zitch on BananaOS (RG DS, RG DS Plus). Any script in /data/roms/ports is a
-# Ports entry: the menu runs it through /usr/libexec/banana/run-port, which
-# gives it the top screen (SDL_KMSDRM_FIRST) and HOME=/data/home, and takes
-# the screen back when it exits. The app lives in the zitch folder beside it.
+# zitch on BananaOS (RG DS, RG DS Plus), as a Store app: the Store unpacks
+# the folder into /data/store/apps and writes a tile that runs this
+# through /usr/libexec/banana/run-store-app, which gives it the top screen
+# (SDL_KMSDRM_FIRST) and HOME=/data/home.
 
-APP_DIR="$(cd "$(dirname "$0")" && pwd)/zitch"
+APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$APP_DIR" || exit 1
 
-# run-port discards nothing, but nobody sees it either; the log goes here.
+# Nobody sees the output on the device; the log goes here.
 exec >"$APP_DIR/zitch.log" 2>&1
 
 # Config (login, butler's database), the cover cache and the installed
@@ -32,5 +32,23 @@ export SDL_GAMECONTROLLERCONFIG="190000004b4800000111000000010000,retrogame_joyp
 ARGS=""
 [ -f "$APP_DIR/args" ] && ARGS=$(cat "$APP_DIR/args")
 
+# zitch has the bottom panel and its games the top one, so start as a port
+# does, with the bottom one dark and named in /run/banana/panel-off.
+. /usr/libexec/banana/one-panel
+one_panel_dark top
+
+# A quit from the menu ends this script along with zitch, so the panel is
+# lit as soon as the signal comes.
+trap one_panel_restore TERM INT HUP
+
 # shellcheck disable=SC2086
-./zitch --fullscreen --low-spec --butler "$APP_DIR/butler" $ARGS
+./zitch --fullscreen --low-spec --butler "$APP_DIR/butler" $ARGS &
+pid=$!
+wait $pid
+status=$?
+while kill -0 $pid 2>/dev/null; do
+	wait $pid
+	status=$?
+done
+one_panel_restore
+exit $status

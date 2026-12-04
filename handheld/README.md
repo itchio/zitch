@@ -10,7 +10,7 @@ baseline runs across every tested firmware.
 | --- | --- | --- | --- | --- |
 | [muOS](#muos) (Jacaranda, Andromeda) | RG35XX H, RG40XX H | 2.38 / 2.28 (`mali`) | `.muxapp` (or PortMaster) | `handheld-deploy`, `handheld-shot` |
 | [spruceOS](#spruceos) | TrimUI Brick Pro | 2.38 / 2.30 (`mali`) | `zitch-spruce.zip` (`App/`) | `spruce-deploy`, `spruce-shot` |
-| [BananaOS](#bananaos) | RG DS Plus | 2.41 / 2.32 (`KMSDRM`, dual-screen) | Ports entry (`/data/roms/ports`) | `bananaos-deploy`, `bananaos-shot` |
+| [BananaOS](#bananaos) | RG DS Plus | 2.41 / 2.32 (`KMSDRM`, dual-screen) | `zitch-bananaos.zip` (Store app) | `bananaos-app`, `bananaos-deploy`, `bananaos-shot` |
 | [PortMaster](#portmaster) | muOS | Host firmware's libc / SDL2 | `zitch.zip` | `handheld-port`, `handheld-port-install` |
 
 ---
@@ -525,42 +525,54 @@ permissions, though binaries execute from it).
 #### Commands and packaging
 
 ```
-make bananaos-deploy HANDHELD=root@<ip>   # copy stage, libmodplug, itch.io.sh, and box art into /data/roms/ports
+make bananaos-app                         # package target/zitch-bananaos.zip
+make bananaos-deploy HANDHELD=root@<ip>   # install the zip through the device's Store
 make bananaos-shot   HANDHELD=root@<ip>   # deploy, launch from banana-ui, fetch /tmp/zitch-bananaos.png
 ```
 
 - SSH is dropbear without an `sftp-server`, so the targets use `scp -O`.
-- `bananaos-deploy` uploads into `zitch.new` and swaps it into place,
-  carrying over `zitch.log` and `args`, so deploying while zitch is
-  running succeeds (the running instance keeps using the old build until
-  restarted).
+- `target/zitch-bananaos.zip` holds one `zitch/` folder: the stage,
+  `libmodplug.so.1`, `launch.sh`, the tile image, and `app.json`, which tells
+  the Store how the folder is laid out and to keep `zitch.log` and `args`
+  across updates. CI attaches it to releases as
+  `zitch-<version>-bananaos.zip`. The Store writes the folder's `VERSION`
+  from the release tag.
+- `bananaos-deploy` uploads the zip and runs the Store's package manager
+  (`/usr/share/banana/apps/store/rocknixds-store install`) on a one-app
+  catalog that names it, so a deploy lands as a Store install does. The Store
+  swaps the folder into place, so deploying while zitch is running succeeds
+  (the running instance keeps using the old build until restarted).
+- The menu rescans its shelves only on its home screen. After the first
+  install, go back to the home row (or restart `banana-ui`) before
+  `bananaos-shot`.
 - BananaOS has no LÖVE, so the bundled one is used, and it requires
-  `libmodplug.so.1`, which BananaOS lacks. `bananaos-deploy` fetches Debian's
+  `libmodplug.so.1`, which BananaOS lacks. `bananaos-app` fetches Debian's
   arm64 `libmodplug1` package (pinned by SHA-256, public domain) and puts
   `libmodplug.so.1` in `zitch/libs/`.
-- No standalone release archive or in-app self-update yet; `/data/home/zitch`
-  is untouched by redeploys.
+- The Store updates an installed app from its GitHub releases once the app
+  is in BananaOS's catalog (`store/catalog.json` in BananaLinux); zitch is not
+  listed there yet. `/data/home/zitch` is untouched by redeploys.
 
 #### Menu integration and storage
 
-- zitch is a BananaOS Ports entry (not a PortMaster port): every `.sh` in
-  `/data/roms/ports` appears under the menu's Ports tile and is run by
-  `/usr/libexec/banana/run-port`, which hands it the top panel
-  (`SDL_KMSDRM_FIRST`), turns the bottom panel's backlight off, sets
-  `HOME=/data/home`, and reclaims both panels on exit.
-- `handheld/bananaos/itch.io.sh` sits in `/data/roms/ports` beside the
-  `zitch/` folder (which contains no `.sh`, so the menu does not list it) and
-  box art at `/data/roms/ports/media/box/itch.io.png` (512×512, white glyph on
-  itch.io red).
-- `itch.io.sh` keeps config, butler's database, and cover cache under
+- zitch is a BananaOS Store app: the Store unpacks the folder into
+  `/data/store/apps/zitch` and writes a tile, `/data/store/tiles/itch.io.sh`,
+  which appears on the menu's Apps shelf and is run by
+  `/usr/libexec/banana/run-store-app`. That hands it the top panel
+  (`SDL_KMSDRM_FIRST`) and sets `HOME=/data/home`, with both panels lit.
+- `handheld/bananaos/launch.sh` is what the tile runs. It turns the bottom
+  panel's backlight off before zitch starts and back on after, as
+  `run-port` does for a port. The tile image is `itch.io.png` (512×512, white
+  glyph on itch.io red).
+- `launch.sh` keeps config, butler's database, and cover cache under
   `/data/home/zitch`, installs games to `/data/home/zitch/games`
   (`ZITCH_INSTALL_DIR`, visible in the Files app), logs to `zitch.log` in the
   app folder, and exports the RG DS pad map from `SDL_GameControllerDB` without
   the nonexistent right stick. The device tree maps the A label to `BTN_EAST`,
   so the map already names buttons by their labels.
 - A home-row tile that launches on one press needs an `[app]` entry in
-  BananaOS's read-only `rnds/systems.cfg`, so zitch stays in Ports until
-  BananaOS adds one.
+  BananaOS's read-only `rnds/systems.cfg`, so zitch stays on the Apps shelf
+  until BananaOS adds one.
 - Writing a script path to `/run/banana/launch` tells `banana-ui` to launch it
   as if picked in the menu (used by `bananaos-shot`). The menu's own log is
   `/data/banana/logs/banana-ui.log`.
@@ -576,7 +588,7 @@ make bananaos-shot   HANDHELD=root@<ip>   # deploy, launch from banana-ui, fetch
   (`bananad` keeps whichever panel that file names dark across wake). While a
   LÖVE or Linux game runs, it draws on the top panel and zitch darkens the
   bottom one.
-- **Idle blanking:** `banana-ui`'s idle dimming pauses while a port runs, so
+- **Idle blanking:** `banana-ui`'s idle dimming pauses while an app runs, so
   `BananaOs::screens_lit` turns both `/sys/class/backlight/*/bl_power` nodes
   off after idle and relights them on wake, start, and exit.
 - **DRM master handover (`display.rs`):** Under KMSDRM only the DRM master can
@@ -595,7 +607,7 @@ make bananaos-shot   HANDHELD=root@<ip>   # deploy, launch from banana-ui, fetch
   `banana-ui` does: expanding `%ROM%` and `%SYSTEM%`, setting `BANANA_ROM` and
   `BANANA_SYSTEM`, switching the governor via `/usr/bin/banana-perf` to the
   section's `perf` value (restoring `performance` afterward), and stripping
-  `run-port`'s and zitch's environment variables (`XDG_*`, pad map,
+  the launcher's and zitch's environment variables (`XDG_*`, pad map,
   `SDL_KMSDRM_*`, `PYSDL2_DLL_PATH`, resetting `HOME=/`). The launchers read
   the user's own core/emulator choices (BananaFront, RetroArch, DS emulators).
   The bottom panel stays lit while a ROM runs since DS games use both screens.
