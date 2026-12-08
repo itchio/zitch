@@ -780,23 +780,6 @@ impl Rows {
     fn col(&self) -> usize {
         self.cols.get(self.row).copied().unwrap_or(0)
     }
-
-    /// Moves focus off a row with no games, such as a note, to the nearest
-    /// one that has some, looking below first.
-    fn settle_on_game(&mut self) {
-        if self.focused_game().is_some() {
-            return;
-        }
-        let has_games = |row: usize| self.sections.get(row).is_some_and(|s| !s.games.is_empty());
-        let nearest = (1..self.sections.len()).find_map(|step| {
-            [self.row + step, self.row.wrapping_sub(step)]
-                .into_iter()
-                .find(|&row| has_games(row))
-        });
-        if let Some(row) = nearest {
-            self.row = row;
-        }
-    }
 }
 
 /// Focus among a list of game tiles, whichever way it lays them out.
@@ -832,9 +815,10 @@ impl Tiles for Rows {
         self.sections.get(self.row)?.games.get(col).copied()
     }
 
+    /// A row with no games has one slot, its note.
     fn focus_tile(&mut self, row: usize, col: usize) {
         if let Some(section) = self.sections.get(row)
-            && col < section.games.len()
+            && col < section.games.len().max(1)
         {
             self.row = row;
             self.cols[row] = col;
@@ -896,7 +880,6 @@ impl Tiles for Rows {
     }
 
     fn settle(&mut self) {
-        self.settle_on_game();
         self.follow = true;
     }
 }
@@ -1260,19 +1243,45 @@ pub fn library(
             if section.games.is_empty() && section.more {
                 actions.push(Action::MoreGames { row });
             }
+            // A row the filters emptied shows its note in a tile's place.
+            // The note takes focus like a tile, so Up and Down move one row
+            // at a time and the focus ring is never lost.
             if section.games.is_empty() && !section.more {
+                let (slot, _) = ui.allocate_exact_size(
+                    vec2(ui.available_width(), tile_height + 2.0 * ring),
+                    Sense::hover(),
+                );
+                let card =
+                    Rect::from_min_size(slot.min + vec2(0.0, ring), vec2(tile_width, cover_height));
+                let response = ui.interact(card, ui.id().with(("note", row)), Sense::click());
+                if (response.hovered() && pointer_moved) || response.clicked() {
+                    actions.push(Action::FocusTile { row, col: 0 });
+                }
+                let radius = m.space(6.0);
+                let fill = if is_focused_row { TILE_HOVER } else { TILE_BG };
+                ui.painter().rect_filled(card, radius, fill);
+                if is_focused_row {
+                    focus_ring(ui, card, [radius; 4], m);
+                }
                 if let Some(note) = &section.note {
-                    ui.label(
-                        egui::RichText::new(note)
-                            .font(FontId::proportional(m.body))
-                            .color(DIM),
+                    let color = if is_focused_row { TEXT } else { DIM };
+                    let mut job = egui::text::LayoutJob::simple(
+                        note.clone(),
+                        FontId::proportional(m.body),
+                        color,
+                        card.width() - 2.0 * m.space(14.0),
                     );
+                    job.halign = egui::Align::Center;
+                    let galley = ui.painter().layout_job(job);
+                    let top = card.center().y - galley.size().y / 2.0;
+                    ui.painter()
+                        .galley(pos2(card.center().x, top), galley, color);
                 }
                 rows.hscroll[row] = 0.0;
                 rows.hgoal[row] = None;
                 rows.hmax[row] = 0.0;
                 rows.row_spans[row] = (row_top, ui.cursor().top() - list_top - row_top);
-                ui.add_space(m.section_gap);
+                ui.add_space(m.section_gap - m.space(6.0));
                 continue;
             }
 
@@ -5141,23 +5150,26 @@ mod tests {
     }
 
     #[test]
-    fn settles_on_the_nearest_row_with_games() {
+    fn note_rows_take_focus_one_at_a_time() {
         let mut rows = Rows::default();
         rows.set_sections(vec![
+            section(&[]),
             section(&[1]),
             section(&[]),
             section(&[]),
             section(&[2]),
         ]);
-        rows.row = 1;
-        rows.settle_on_game();
-        assert_eq!(rows.focused_game(), Some(1));
-        rows.row = 2;
-        rows.settle_on_game();
+        rows.focus_top();
+        assert_eq!(rows.row, 0);
+        for row in 1..5 {
+            rows.move_focus(Direction::Down);
+            assert_eq!(rows.row, row);
+        }
         assert_eq!(rows.focused_game(), Some(2));
-        rows.row = 3;
-        rows.settle_on_game();
-        assert_eq!(rows.row, 3);
+        rows.focus_tile(2, 0);
+        assert_eq!(rows.row, 2);
+        rows.focus_tile(1, 1);
+        assert_eq!(rows.row, 2);
     }
 
     #[test]
