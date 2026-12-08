@@ -169,17 +169,28 @@ mod kms {
         Saved { cards, crtcs }
     }
 
+    /// How long a game may hold master after its launch returns: a quit
+    /// only drops butler's connection, and butler ends the game after.
+    const RECLAIM_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
     pub(super) fn reclaim(saved: Saved) {
         // Duplicates of one open card share its master, so the first that
         // takes it is the one to work through.
-        let Some(card) = saved
-            .cards
-            .iter()
-            .map(|&fd| Card(fd))
-            .find(|card| card.acquire_master_lock().is_ok())
-        else {
-            log::warn!("could not take DRM master back");
-            return;
+        let deadline = std::time::Instant::now() + RECLAIM_WAIT;
+        let card = loop {
+            if let Some(card) = saved
+                .cards
+                .iter()
+                .map(|&fd| Card(fd))
+                .find(|card| card.acquire_master_lock().is_ok())
+            {
+                break card;
+            }
+            if std::time::Instant::now() >= deadline {
+                log::warn!("could not take DRM master back");
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
         };
         log::info!("took DRM master on fd {}", card.0);
         for crtc in &saved.crtcs {

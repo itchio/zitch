@@ -3846,6 +3846,7 @@ impl App {
         if self.screens_off {
             self.wake_screens();
         }
+        crate::handheld::stop_before_exit();
         self.backend.shutdown();
     }
 }

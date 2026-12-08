@@ -157,7 +157,9 @@ on BananaOS, the root user's own on the others. Quitting a ROM from
 zitch signals the emulator's process group while sparing the firmware's launch
 script so it can finish its housekeeping; any process still alive three seconds
 after `SIGTERM` is sent `SIGKILL` (muOS's `muxretro`, for instance, ignores
-`SIGTERM`).
+`SIGTERM`). When zitch itself quits during a game, it ends the game the same
+way first, waiting at most 1.5 s, since the game's group (butler puts a Linux
+build in one of its own too) is out of reach of a quit that signals zitch's.
 
 ### ROMs and fantasy console carts
 
@@ -599,15 +601,17 @@ make bananaos-shot   HANDHELD=root@<ip>   # deploy, launch from banana-ui, fetch
   drops DRM master once the user picks what to run, then reclaims master and
   restores any CRTC that changed once the game exits (LÖVE puts back the
   framebuffer it found, whereas RetroArch leaves CRTCs empty, which would cause
-  `EBUSY` on subsequent flips).
+  `EBUSY` on subsequent flips). It retries for up to 5 s: quitting a Linux
+  build only drops butler's connection, and the game holds master until
+  butler has ended it.
 - **ROMs and emulators:** Systems come from `/run/banana/systems.conf` (the
   image's list with the card's merged over it; falls back to
   `/etc/banana/systems.conf`). Each section's `run` line is the launcher (e.g.
   `/usr/libexec/banana/run-retroarch gpsp %ROM%`). zitch launches ROMs the way
   `banana-ui` does: expanding `%ROM%` and `%SYSTEM%`, setting `BANANA_ROM` and
   `BANANA_SYSTEM`, switching the governor via `/usr/bin/banana-perf` to the
-  section's `perf` value (restoring `performance` afterward), and stripping
-  the launcher's and zitch's environment variables (`XDG_*`, pad map,
+  section's `perf` value (restoring zitch's own `[storeapps]` one afterward),
+  and stripping the launcher's and zitch's environment variables (`XDG_*`, pad map,
   `SDL_KMSDRM_*`, `PYSDL2_DLL_PATH`, resetting `HOME=/`). The launchers read
   the user's own core/emulator choices (BananaFront, RetroArch, DS emulators).
   The bottom panel stays lit while a ROM runs since DS games use both screens.

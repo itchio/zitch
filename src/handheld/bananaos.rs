@@ -26,9 +26,12 @@ const BOARD: &str = "/etc/banana/board";
 const VERSION: &str = "/etc/banana/version";
 
 /// Sets the CPU governor for a kind of game, as the menu does before each
-/// launch; `run-port` games get `performance`.
+/// launch.
 const PERF: &str = "/usr/bin/banana-perf";
-const PORT_PERF: &str = "performance";
+/// The section zitch itself is launched from, as a Store app, and the
+/// governor it gets when the section names none.
+const OWN_SECTION: &str = "storeapps";
+const OWN_PERF: &str = "balanced";
 
 /// The backlight our launch script turned off, as `run-port` does for the
 /// panel a port doesn't draw on, which bananad keeps off after a wake.
@@ -213,7 +216,13 @@ impl Drop for OtherPanel {
 }
 
 fn launch_rom(system: &System, rom: &Path, env: &HashMap<String, String>) -> Result<()> {
-    let section = read_systems()
+    let sections = read_systems();
+    let own_perf = sections
+        .iter()
+        .find(|s| s.id == OWN_SECTION)
+        .and_then(|s| s.perf.clone())
+        .unwrap_or_else(|| OWN_PERF.to_string());
+    let section = sections
         .into_iter()
         .find(|s| s.id == system.name)
         .with_context(|| format!("BananaOS has no launcher for {}", system.label))?;
@@ -243,7 +252,7 @@ fn launch_rom(system: &System, rom: &Path, env: &HashMap<String, String>) -> Res
                 .with_context(|| format!("waiting for {program}"))
         });
     drop(panel);
-    set_perf(PORT_PERF);
+    set_perf(&own_perf);
 
     // An emulator's status is its own quit's, so it only says whether the
     // launcher ran.

@@ -95,6 +95,17 @@ pub fn launch(
 /// Tells the firmware a game has the screen: butler's process, for a
 /// Linux build it runs itself.
 pub fn game_started(pid: u32) {
+    {
+        // butler starts a Linux build in a group of its own, out of
+        // reach of the firmware's quit, which signals only ours.
+        let mut running = RUNNING.lock().unwrap_or_else(|p| p.into_inner());
+        if running.is_none() && process_group(pid) == Some(pid) {
+            *running = Some(Running {
+                group: pid,
+                launcher: false,
+            });
+        }
+    }
     if let Some(firmware) = firmware() {
         firmware.game_started(pid);
     }
@@ -102,6 +113,7 @@ pub fn game_started(pid: u32) {
 
 /// Tells the firmware the screen is zitch's again.
 pub fn game_ended() {
+    *RUNNING.lock().unwrap_or_else(|p| p.into_inner()) = None;
     if let Some(firmware) = firmware() {
         firmware.game_ended();
     }
@@ -121,9 +133,41 @@ pub fn stop() {
     }
 }
 
+/// Ends the running game before zitch exits, waiting for it: a game in
+/// a group of its own outlives a quit that signals only zitch's.
+pub fn stop_before_exit() {
+    STOPPED.store(true, Ordering::SeqCst);
+    let Some(running) = *RUNNING.lock().unwrap_or_else(|p| p.into_inner()) else {
+        return;
+    };
+    let pids = members(running.group, !running.launcher);
+    if pids.is_empty() {
+        return;
+    }
+    log::info!("stopping process group {} before exiting", running.group);
+    kill(Signal::Term, pids.iter().map(|pid| *pid as i32));
+    let deadline = Instant::now() + EXIT_GRACE;
+    loop {
+        let alive: Vec<u32> = pids.iter().copied().filter(|pid| is_alive(*pid)).collect();
+        if alive.is_empty() {
+            return;
+        }
+        if Instant::now() >= deadline {
+            log::warn!("killing {alive:?}, still up after SIGTERM");
+            kill(Signal::Kill, alive.iter().map(|pid| *pid as i32));
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// What a process gets to leave on SIGTERM before SIGKILL, as muOS's
 /// own quit allows; its muxretro takes no notice of SIGTERM.
 const TERM_GRACE: Duration = Duration::from_secs(3);
+
+/// [`TERM_GRACE`] when zitch itself is quitting: BananaOS's menu kills
+/// zitch 2 s after its own SIGTERM.
+const EXIT_GRACE: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Copy)]
 enum Signal {
