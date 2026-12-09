@@ -113,6 +113,13 @@ pub trait Firmware: Sync {
     /// Switches the screens' backlights off, or back on, for a device
     /// left idle, where the firmware leaves that to zitch.
     fn screens_lit(&self, _lit: bool) {}
+
+    /// Whether egui feathers shape edges. Worth turning off where every
+    /// supported screen is dense enough that the half-pixel fade doesn't
+    /// show, since it adds ~60% more vertices to tessellate and paint.
+    fn smooth_edges(&self) -> bool {
+        true
+    }
 }
 
 /// The firmware this is running on, if any. Each is detected by

@@ -288,7 +288,10 @@ pub fn run(
     // Background frames owed to the first screen while the second has
     // the intro, enough to fill a fresh window's buffers.
     let mut dark_owed = Second::FRESH;
-    if slow_small_triangles(&renderer, &version) {
+    if crate::handheld::firmware().is_some_and(|f| !f.smooth_edges()) {
+        log::info!("edge smoothing is off on this firmware");
+        ctx.tessellation_options_mut(|o| o.feathering = false);
+    } else if slow_small_triangles(&renderer, &version) {
         log::info!("{renderer} on {version} is slow with small triangles; edge smoothing is off");
         ctx.tessellation_options_mut(|o| o.feathering = false);
     }

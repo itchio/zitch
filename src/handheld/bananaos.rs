@@ -317,6 +317,11 @@ impl Firmware for BananaOs {
     ) -> Result<()> {
         launch_rom(system, rom, env)
     }
+
+    fn smooth_edges(&self) -> bool {
+        false
+    }
+
     /// The bottom panel. Our launch script lights it again when zitch exits.
     fn second_screen(&self) -> bool {
         // A run that was killed while idle left the backlights off.
