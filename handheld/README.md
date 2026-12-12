@@ -142,6 +142,10 @@ display and starts the process in its own group. It replies with
 `started: true` after spawn, then answers `ExternalLaunch.Wait` once the
 game and its launcher have finished. A failed spawn returns `started: false`.
 Butler records playtime for acknowledged starts and releases the lock.
+If Butler disconnects after spawn, Zitch keeps the game running and still
+handles Quit, records local diagnostics and restores the screen on exit.
+The install lock ends with the connection and Butler may lose playtime
+for the interrupted session.
 
 Zitch checks the architecture, interpreter, glibc requirements and display
 libraries of Linux builds. When no choice works, the picker explains why.

@@ -382,15 +382,22 @@ fn butler_version_label(version: &VersionGetResult) -> String {
 }
 
 impl Config {
-    fn spawn_daemon(&self) -> Result<Daemon> {
-        Daemon::spawn(&self.butler, &self.dbpath, &self.api_url, self.low_power)
+    fn spawn_daemon(&self) -> Result<(Daemon, Client)> {
+        let daemon = Daemon::spawn(&self.butler, &self.dbpath, &self.api_url, self.low_power)?;
+        let client = Client::connect(&daemon)?;
+        // Apply daemon-wide settings before other workers can connect.
+        if self.simulate_offline {
+            client.call(NetworkSetSimulateOfflineParams { enabled: true })?;
+            log::info!("butler is simulating being offline");
+        }
+        Ok((daemon, client))
     }
 }
 
 fn run(config: Config, emit: &Emitter, commands: mpsc::Receiver<Command>) -> Result<()> {
     emit.status("Starting butler");
-    let link: Link = Arc::new(Mutex::new(Arc::new(config.spawn_daemon()?)));
-    let mut client = connect(&link)?;
+    let (daemon, mut client) = config.spawn_daemon()?;
+    let link: Link = Arc::new(Mutex::new(Arc::new(daemon)));
     emit.status(format!(
         "Connected to butlerd at {}",
         current(&link).address
@@ -398,10 +405,6 @@ fn run(config: Config, emit: &Emitter, commands: mpsc::Receiver<Command>) -> Res
     match client.call(VersionGetParams {}) {
         Ok(version) => emit.send(Event::ButlerVersion(butler_version_label(&version))),
         Err(error) => log::warn!("butler version: {error:#}"),
-    }
-    if config.simulate_offline {
-        client.call(NetworkSetSimulateOfflineParams { enabled: true })?;
-        log::info!("butler is simulating being offline");
     }
 
     let config = Arc::new(config);
@@ -573,30 +576,17 @@ impl Session<'_> {
             return None;
         }
         self.emit.status("butler exited; restarting");
-        // Until a fresh daemon is up and connected; a daemon that came up
-        // but could not be reached is replaced along with the old client.
         loop {
-            let daemon = match self.config.spawn_daemon() {
-                Ok(daemon) => daemon,
-                Err(error) => {
-                    self.emit
-                        .send(Event::Error(format!("restarting butler: {error:#}")));
-                    if wait_to_retry(self.commands) {
-                        return Some(SessionEnd::Shutdown);
-                    }
-                    continue;
-                }
-            };
-            *self.link.lock().unwrap_or_else(|p| p.into_inner()) = Arc::new(daemon);
-            match connect(self.link) {
-                Ok(client) => {
+            match self.config.spawn_daemon() {
+                Ok((daemon, client)) => {
+                    *self.link.lock().unwrap_or_else(|p| p.into_inner()) = Arc::new(daemon);
                     *self.client = client;
                     break;
                 }
                 Err(error) => {
                     self.emit
-                        .send(Event::Error(format!("reconnecting to butler: {error:#}")));
-                    if wait_to_retry(self.commands) {
+                        .send(Event::Error(format!("restarting butler: {error:#}")));
+                    if wait_to_retry(self.commands, &self.launches) {
                         return Some(SessionEnd::Shutdown);
                     }
                 }
@@ -1019,11 +1009,15 @@ impl Session<'_> {
 
 /// Pauses before another go at bringing butler back. True when the app is
 /// shutting down instead.
-fn wait_to_retry(commands: &mpsc::Receiver<Command>) -> bool {
-    matches!(
-        commands.recv_timeout(RESPAWN_DELAY),
-        Ok(Command::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected)
-    )
+fn wait_to_retry(commands: &mpsc::Receiver<Command>, launches: &Launches) -> bool {
+    match commands.recv_timeout(RESPAWN_DELAY) {
+        Ok(Command::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => true,
+        Ok(Command::QuitGame { cave_id }) => {
+            launches.quit(&cave_id);
+            false
+        }
+        _ => false,
+    }
 }
 
 /// Keeps one `Downloads.Drive` call up for the life of the process, on its
@@ -1497,7 +1491,7 @@ fn launch_failure(error: &anyhow::Error) -> LaunchFailure {
 
 /// Keep even an immediate exit until Butler asks for ExternalLaunch.Wait.
 struct GameWorker {
-    thread: Option<std::thread::JoinHandle<(Run, Result<()>, Instant)>>,
+    thread: std::thread::JoinHandle<(Run, Result<()>, Instant)>,
     started: Instant,
     _display: crate::handheld::Handover,
 }
@@ -1529,7 +1523,7 @@ impl GameWorker {
             })?;
         match rx.recv() {
             Ok(started) => Ok(Self {
-                thread: Some(thread),
+                thread,
                 started,
                 _display: display,
             }),
@@ -1544,34 +1538,15 @@ impl GameWorker {
         }
     }
 
-    fn wait(mut self, client: &Client) -> (Run, Result<()>) {
-        let thread = self.thread.take().unwrap();
-        while !thread.is_finished() {
-            if client.is_closed() {
-                crate::handheld::stop();
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let (mut run, result, ended) = thread.join().unwrap_or_else(|_| {
-            (
-                Run::default(),
-                Err(anyhow!("game worker panicked")),
-                Instant::now(),
-            )
-        });
-        run.seconds = Some(ended.duration_since(self.started).as_secs());
-        (run, result)
-    }
-}
-
-impl Drop for GameWorker {
-    fn drop(&mut self) {
-        // The start reply or connection failed before the wait request.
-        if let Some(thread) = self.thread.take() {
-            crate::handheld::stop();
-            let _ = thread.join();
-        }
+    /// Keep the display until the child exits, even if Butler went away.
+    fn wait(self, run: &mut Run) -> Result<()> {
+        let (mut seen, result, ended) = self
+            .thread
+            .join()
+            .map_err(|_| anyhow!("game worker panicked"))?;
+        seen.seconds = Some(ended.duration_since(self.started).as_secs());
+        *run = seen;
+        result
     }
 }
 
@@ -1605,7 +1580,7 @@ impl LaunchCall<'_> {
         } = *self;
         let mut desktop_start = None;
         let mut worker = None;
-        let mut failure = None;
+        let mut local_result = None;
         let mut incoming = |incoming| match incoming {
             Incoming::Notification { method, params } => {
                 match AnyNotification::decode(&method, params) {
@@ -1652,6 +1627,13 @@ impl LaunchCall<'_> {
                 };
                 let answer = match request {
                     AnyServerRequest::ExternalLaunch(params) => {
+                        if worker.is_some() || local_result.is_some() {
+                            let _ = client.reply_error(&id, -32600, "game already requested");
+                            return;
+                        }
+                        if client.is_closed() {
+                            return;
+                        }
                         let spawn =
                             target
                                 .context("unexpected external launch")
@@ -1663,19 +1645,18 @@ impl LaunchCall<'_> {
                         let ok = spawn.is_ok();
                         match spawn {
                             Ok(game) => worker = Some(game),
-                            Err(error) => failure = Some(error),
+                            Err(error) => local_result = Some(Err(error)),
                         }
                         client.reply(&id, ExternalLaunchResult { started: Some(ok) })
                     }
                     AnyServerRequest::ExternalLaunchWait(_) => match worker.take() {
                         Some(game) => {
-                            let (seen, outcome) = game.wait(client);
-                            *run = seen;
+                            let outcome = game.wait(run);
                             let crashed = outcome.is_err()
                                 && !self.quit.load(Ordering::Relaxed)
                                 && (run.signal.is_some()
                                     || run.exit_code.is_some_and(|code| code != 0));
-                            failure = outcome.err();
+                            local_result = Some(outcome);
                             client.reply(
                                 &id,
                                 ExternalLaunchWaitResult {
@@ -1693,26 +1674,38 @@ impl LaunchCall<'_> {
                     } else {
                         log::warn!("answering {method}: {error:#}");
                     }
-                    if worker.is_some() {
-                        // A failed start acknowledgement leaves no waiter.
-                        drop(worker.take());
+                    if target.is_some() {
+                        // A failed write can leave both peers waiting on this launch.
+                        if let Ok(cancel) = client.cancel_handle() {
+                            cancel.cancel();
+                        }
+                    } else {
+                        let _ = client.reply_error(&id, -32603, &format!("{error:#}"));
                     }
-                    let _ = client.reply_error(&id, -32603, &format!("{error:#}"));
                 }
             }
         };
         if let Some(choice) = target {
-            client.call_streaming(
+            let rpc = client.call_streaming(
                 LaunchExternalParams {
                     cave_id: cave_id.into(),
                     profile_id: Some(profile_id),
                     target: Some(choice.target.clone()),
                 },
                 &mut incoming,
-            )?;
-            if let Some(error) = failure {
-                return Err(error);
+            );
+            // A lost start reply or disconnect before Wait leaves the child
+            // with us. Once started, its exit determines the launch outcome.
+            if let Some(game) = worker {
+                local_result = Some(game.wait(run));
             }
+            if let Some(result) = local_result {
+                if let Err(error) = rpc {
+                    log::warn!("could not finish Butler launch session: {error:#}");
+                }
+                return result;
+            }
+            rpc?;
         } else {
             std::fs::create_dir_all(&config.prereqs_dir)
                 .with_context(|| format!("creating {}", config.prereqs_dir.display()))?;
@@ -2876,6 +2869,38 @@ fn all_caves(client: &Client) -> Result<Vec<Cave>> {
 mod tests {
     use super::*;
 
+    fn test_launch(
+        client: &Client,
+        choice: Option<&LaunchChoice>,
+    ) -> (Result<(), LaunchFailure>, Run) {
+        let config = Config {
+            butler: PathBuf::new(),
+            dbpath: PathBuf::new(),
+            api_key: None,
+            profile_id: None,
+            api_url: String::new(),
+            install_dir: PathBuf::new(),
+            prereqs_dir: std::env::temp_dir(),
+            low_power: false,
+            simulate_offline: true,
+        };
+        let emit = Emitter {
+            events: mpsc::channel().0,
+            waker: Waker::default(),
+        };
+        launch(
+            client,
+            &config,
+            &Prompts::default(),
+            1,
+            "cave",
+            choice,
+            "game",
+            &emit,
+            &AtomicBool::new(false),
+        )
+    }
+
     #[test]
     fn desktop_disconnect_preserves_native_run() {
         use std::io::{BufRead, BufReader, Write};
@@ -2894,32 +2919,7 @@ mod tests {
                 "{\"method\":\"Log\",\"params\":{\"level\":\"error\",\"message\":\"from game\"}}\n",
             ).as_bytes()).unwrap();
         });
-        let config = Config {
-            butler: PathBuf::new(),
-            dbpath: PathBuf::new(),
-            api_key: None,
-            profile_id: None,
-            api_url: String::new(),
-            install_dir: PathBuf::new(),
-            prereqs_dir: std::env::temp_dir(),
-            low_power: false,
-            simulate_offline: true,
-        };
-        let emit = Emitter {
-            events: mpsc::channel().0,
-            waker: Waker::default(),
-        };
-        let (result, run) = launch(
-            &client,
-            &config,
-            &Prompts::default(),
-            1,
-            "cave",
-            None,
-            "game",
-            &emit,
-            &AtomicBool::new(false),
-        );
+        let (result, run) = test_launch(&client, None);
         peer.join().unwrap();
         assert_eq!(result.unwrap_err().log, ["from game"]);
         assert_eq!(run.strategy, Some(Strategy::Native));
@@ -2927,13 +2927,12 @@ mod tests {
         assert_eq!(run.stderr_tail, "from game");
     }
 
-    #[test]
-    fn failed_spawn_keeps_the_attempt_without_playtime() {
+    fn script_launch(
+        folder: &std::path::Path,
+    ) -> (LaunchChoice, crate::butlerd::types::ExternalLaunchParams) {
         use crate::butlerd::types::{
             Candidate, ExternalLaunchParams, ExternalLaunchTarget, Flavor, LaunchInspectResult,
         };
-        let folder = std::env::temp_dir().join(format!("zitch-missing-{}", std::process::id()));
-        assert!(!folder.exists());
         let scan = LaunchInspectResult {
             install_folder: folder.to_string_lossy().into_owned(),
             candidates: vec![Candidate {
@@ -2955,6 +2954,67 @@ mod tests {
             }),
             ..Default::default()
         };
+        (choice, params)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn handheld_disconnect_keeps_the_game_and_its_result() {
+        use serde_json::json;
+        use std::io::{BufRead, BufReader, Write};
+
+        let folder = std::env::temp_dir().join(format!("zitch-disconnect-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let script = folder.join("game.sh");
+        std::os::unix::fs::symlink("/bin/sh", &script).unwrap();
+        let (choice, mut params) = script_launch(&folder);
+        for (send_wait, code) in [(false, 0), (true, 0), (true, 7)] {
+            params.args = vec![
+                "-c".into(),
+                format!("sleep 0.15; echo finished >&2; exit {code}"),
+            ];
+            let (client, server) = Client::test_pair();
+            let start = json!({"id":10, "method":"ExternalLaunch", "params":params});
+            let peer = std::thread::spawn(move || {
+                server
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(server);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                writeln!(reader.get_mut(), "{start}").unwrap();
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(&line).unwrap()["result"]["started"],
+                    true
+                );
+                if send_wait {
+                    let wait = json!({"id":11, "method":"ExternalLaunch.Wait", "params":{}});
+                    writeln!(reader.get_mut(), "{wait}").unwrap();
+                }
+                // Disconnect either before Wait or during it.
+            });
+            let (result, run) = test_launch(&client, Some(&choice));
+            peer.join().unwrap();
+            assert_eq!(run.exit_code, Some(code));
+            assert_eq!(run.stderr_tail.trim(), "finished");
+            assert!(run.seconds.is_some());
+            if code == 0 {
+                result.unwrap();
+            } else {
+                assert!(result.unwrap_err().message.contains("exit status: 7"));
+            }
+        }
+        std::fs::remove_file(script).unwrap();
+        std::fs::remove_dir(folder).unwrap();
+    }
+
+    #[test]
+    fn failed_spawn_keeps_the_attempt_without_playtime() {
+        let folder = std::env::temp_dir().join(format!("zitch-missing-{}", std::process::id()));
+        assert!(!folder.exists());
+        let (choice, params) = script_launch(&folder);
         let mut run = Run::default();
         let emit = Emitter {
             events: mpsc::channel().0,
