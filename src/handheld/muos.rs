@@ -299,6 +299,7 @@ fn launch_rom(
     name: &str,
     system: &System,
     rom: &Path,
+    started: &Started,
     env: &HashMap<String, String>,
 ) -> Result<()> {
     let System {
@@ -359,7 +360,7 @@ fn launch_rom(
         .env_remove("XDG_CACHE_HOME")
         .env_remove("XDG_DATA_HOME")
         .envs(env);
-    let status = spawn_launcher(&mut command)
+    let status = spawn_launcher(&mut command, started)
         .with_context(|| format!("running {LAUNCH_SCRIPT}"))?
         .wait()
         .with_context(|| format!("waiting for {LAUNCH_SCRIPT}"))?;
@@ -415,9 +416,10 @@ impl Firmware for Muos {
         name: &str,
         system: &System,
         rom: &Path,
+        started: &Started,
         env: &HashMap<String, String>,
     ) -> Result<()> {
-        launch_rom(name, system, rom, env)
+        launch_rom(name, system, rom, started, env)
     }
 
     /// muOS ships no LÖVE of its own: what is there belongs to whichever

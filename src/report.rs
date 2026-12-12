@@ -154,7 +154,7 @@ const LAUNCH_TARGET_MAX: usize = 512;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Strategy {
-    /// butler ran the game's own build.
+    /// The game's own Linux build.
     Native,
     /// Our LÖVE runtime.
     Love,

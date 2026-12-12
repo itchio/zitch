@@ -515,8 +515,13 @@ pub fn run(
                 log::warn!("opening {}: {error}", url.url);
             }
         }
-        // Handed over, the screen is a game's and a flip would fail.
-        if (hidden || crate::handheld::handed_over()) && !close {
+        // Keep processing input and backend events while the game owns the
+        // panels. Hold the display across both swaps when drawing a frame.
+        let frame = crate::handheld::try_frame();
+        if frame.is_none() && close {
+            break;
+        }
+        if (hidden && !close) || frame.is_none() {
             keep_textures(&mut painter, &textures_delta);
             continue;
         }

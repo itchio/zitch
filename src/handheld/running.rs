@@ -1,8 +1,5 @@
-//! Running a game the way the firmware's own menu does: a ROM or cart
-//! through the firmware's launcher, a `.love` through our LÖVE; and the
-//! environment every game gets.
+//! Start native games, LÖVE and firmware emulators in their own process groups.
 
-use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Command;
@@ -10,11 +7,15 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
+use crate::butlerd::types::ExternalLaunchParams;
 use crate::report::{Run, STDERR_TAIL, Strategy};
 
 use super::*;
+
+/// Sent exactly once after the game enters its own process group.
+pub type Started = std::sync::mpsc::Sender<Instant>;
 
 /// The process group of the content running now, so [`stop`] can end
 /// it: the emulator is a grandchild behind the launch script, so a
@@ -45,17 +46,17 @@ pub fn hand_over() -> Handover {
     Handover::begin(firmware().is_some_and(|f| f.hands_over_display()))
 }
 
-/// Runs the content and returns when it exits. `name` is what the
-/// firmware shows in its overlays and history; `args` and `env` are the
-/// manifest action's, and apply where the runtime takes them. What can
-/// be seen of the run goes in `run`.
+/// The worker owns the child until exit. A failed spawn drops the start
+/// sender, so the RPC handler can report the failure immediately.
 pub fn launch(
     name: &str,
     content: &Content,
-    args: &[String],
-    env: &HashMap<String, String>,
+    params: &ExternalLaunchParams,
+    started: &Started,
     run: &mut Run,
 ) -> Result<()> {
+    let args = &params.args;
+    let env = &params.env;
     log::info!(
         "launching {} as {}",
         content.path().display(),
@@ -67,6 +68,36 @@ pub fn launch(
         .map(|f| f.to_string_lossy().into_owned())
         .unwrap_or_default();
     let result = match content {
+        Content::Native { path } => {
+            run.strategy = Some(Strategy::Native);
+            run.launch_target = Some(format!(
+                "native {}",
+                params
+                    .target
+                    .as_ref()
+                    .context("missing native target")?
+                    .relative_path
+            ));
+            let mut cmd = Command::new(path);
+            cmd.args(args).envs(game_env()).envs(env).current_dir(
+                params
+                    .working_directory
+                    .as_ref()
+                    .context("missing working directory")?,
+            );
+            // Match Butler's native TMP/TEMP convention. Only remove a
+            // directory this launch created.
+            let temp = PathBuf::from(&params.install_folder).join(".itch/temp");
+            let created = std::fs::create_dir(&temp).is_ok();
+            if created {
+                cmd.env("TMP", &temp).env("TEMP", &temp);
+            }
+            let outcome = run_direct(&mut cmd, started, run);
+            if created && let Err(error) = std::fs::remove_dir_all(&temp) {
+                log::warn!("cleaning {}: {error}", temp.display());
+            }
+            outcome
+        }
         Content::Rom { path, system } => {
             if !args.is_empty() {
                 log::warn!("ignoring manifest arguments {args:?} for a ROM");
@@ -75,7 +106,7 @@ pub fn launch(
             run.core = Some(system.core.clone());
             run.launch_target = Some(format!("rom:{} {file}", system.id));
             match firmware() {
-                Some(firmware) => firmware.launch_rom(name, system, path, env),
+                Some(firmware) => firmware.launch_rom(name, system, path, started, env),
                 None => bail!("no firmware to run a ROM"),
             }
         }
@@ -85,30 +116,39 @@ pub fn launch(
                 Some(version) => format!("love:{version} {file}"),
                 None => format!("love {file}"),
             });
-            launch_love(path, args, env, run)
+            launch_love(path, args, env, started, run)
         }
     };
     *RUNNING.lock().unwrap_or_else(|p| p.into_inner()) = None;
     result
 }
 
-/// Tells the firmware a game has the screen: butler's process, for a
-/// Linux build it runs itself.
-pub fn game_started(pid: u32) {
+/// Direct games share a process group, stderr capture and exit reporting.
+pub(super) fn run_direct(command: &mut Command, started: &Started, run: &mut Run) -> Result<()> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    command.stderr(std::process::Stdio::piped());
+    let mut child = spawn(command, false, started)
+        .with_context(|| format!("running {program} (check the executable and its interpreter)"))?;
+    let drain = child
+        .stderr
+        .take()
+        .map(|pipe| std::thread::spawn(move || stderr_tail(pipe)));
+    let status = child
+        .wait()
+        .with_context(|| format!("waiting for {program}"))?;
+    if let Some(tail) = drain.and_then(|d| d.join().ok()) {
+        run.stderr_tail = tail;
+    }
+    run.exit_code = status.code();
+    #[cfg(unix)]
     {
-        // butler starts a Linux build in a group of its own, out of
-        // reach of the firmware's quit, which signals only ours.
-        let mut running = RUNNING.lock().unwrap_or_else(|p| p.into_inner());
-        if running.is_none() && process_group(pid) == Some(pid) {
-            *running = Some(Running {
-                group: pid,
-                launcher: false,
-            });
-        }
+        use std::os::unix::process::ExitStatusExt;
+        run.signal = status.signal();
     }
-    if let Some(firmware) = firmware() {
-        firmware.game_started(pid);
+    if !status.success() && !STOPPED.load(Ordering::SeqCst) {
+        bail!("{program} exited with {status}");
     }
+    Ok(())
 }
 
 /// Tells the firmware the screen is zitch's again.
@@ -119,8 +159,9 @@ pub fn game_ended() {
     }
 }
 
-/// Ends whatever [`launch`] is running, or is about to.
-pub fn stop() {
+/// Request a stop and report whether a process has already started.
+/// Before spawn the caller can cancel a pending lock request directly.
+pub fn stop() -> bool {
     STOPPED.store(true, Ordering::SeqCst);
     let running = *RUNNING.lock().unwrap_or_else(|p| p.into_inner());
     match running {
@@ -129,8 +170,9 @@ pub fn stop() {
             launcher: true,
         }) => end_group_but_leader(group),
         Some(Running { group, .. }) => end_group(group),
-        None => {}
+        None => return false,
     }
+    true
 }
 
 /// Ends the running game before zitch exits, waiting for it: a game in
@@ -140,7 +182,11 @@ pub fn stop_before_exit() {
     let Some(running) = *RUNNING.lock().unwrap_or_else(|p| p.into_inner()) else {
         return;
     };
-    let pids = members(running.group, !running.launcher);
+    let pids = if running.launcher {
+        emulator_processes(running.group)
+    } else {
+        members(running.group, true)
+    };
     if pids.is_empty() {
         return;
     }
@@ -209,12 +255,39 @@ pub(super) fn end_group(group: u32) {
     kill_later(members(group, true));
 }
 
-/// Ends the group's processes but its leader, which goes on to its own
-/// end once the others are gone.
+/// muOS runs launch.sh -> mu-general.sh -> muxretro. Both scripts must
+/// stay alive to wait for the emulator and finish the firmware cleanup.
+fn emulator_processes(group: u32) -> Vec<u32> {
+    let mut children = members(group, false);
+    let parents: Vec<u32> = children
+        .iter()
+        .filter_map(|&pid| {
+            stat_after_name(pid)?
+                .split_whitespace()
+                .nth(1)?
+                .parse()
+                .ok()
+        })
+        .collect();
+    children.retain(|pid| {
+        let shell = std::fs::read_link(format!("/proc/{pid}/exe"))
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_owned()))
+            .is_some_and(|n| {
+                matches!(n.to_str(), Some("sh" | "bash" | "dash" | "ash" | "busybox"))
+            });
+        !shell || !parents.contains(pid)
+    });
+    children
+}
+
 fn end_group_but_leader(group: u32) {
     log::info!("stopping process group {group} but its leader");
-    let members = members(group, false);
-    if !members.is_empty() {
+    let members = emulator_processes(group);
+    if members.is_empty() {
+        // Quit can arrive before the launcher forks the emulator.
+        end_group(group);
+    } else {
         kill(Signal::Term, members.iter().map(|pid| *pid as i32));
         kill_later(members);
     }
@@ -273,26 +346,32 @@ fn is_alive(pid: u32) -> bool {
     stat_after_name(pid).is_some_and(|stat| stat.split_whitespace().next() != Some("Z"))
 }
 
-/// Puts the child in a process group of its own and remembers it for
-/// [`stop`]. Nothing here runs anywhere but Linux; the gate keeps the
-/// other builds compiling.
-pub(super) fn spawn_group(command: &mut Command) -> std::io::Result<std::process::Child> {
-    spawn(command, false)
+/// A stop spares the firmware script so it can clean up after the emulator.
+pub(super) fn spawn_launcher(
+    command: &mut Command,
+    started: &Started,
+) -> std::io::Result<std::process::Child> {
+    spawn(command, true, started)
 }
 
-/// [`spawn_group`] for a firmware launch script, which a stop spares so
-/// it can tidy up after the emulator it ran.
-pub(super) fn spawn_launcher(command: &mut Command) -> std::io::Result<std::process::Child> {
-    spawn(command, true)
-}
-
-fn spawn(command: &mut Command, launcher: bool) -> std::io::Result<std::process::Child> {
+fn spawn(
+    command: &mut Command,
+    launcher: bool,
+    started: &Started,
+) -> std::io::Result<std::process::Child> {
+    if STOPPED.load(Ordering::SeqCst) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "launch cancelled",
+        ));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
     let child = command.spawn()?;
+    let at = Instant::now();
     {
         let mut running = RUNNING.lock().unwrap_or_else(|p| p.into_inner());
         *running = Some(Running {
@@ -305,6 +384,10 @@ fn spawn(command: &mut Command, launcher: bool) -> std::io::Result<std::process:
             end_group(child.id());
         }
     }
+    if !launcher && let Some(firmware) = firmware() {
+        firmware.game_started(child.id());
+    }
+    let _ = started.send(at);
     Ok(child)
 }
 
@@ -338,7 +421,7 @@ pub(super) const SDL_SHIM: &str = "libzitch-sdl.so";
 /// Next to the executable: gl4es as the libGL a Linux build asks for.
 pub(super) const GL4ES_DIR: &str = "gl4es";
 
-/// What the games butler launches need in their environment here: the
+/// What native and LÖVE games need in their environment here: the
 /// SDL shim, gl4es, whatever the firmware adds, and a locale, which the
 /// firmwares leave unset and games read without checking.
 pub fn game_env() -> Vec<(String, OsString)> {
@@ -380,33 +463,49 @@ pub fn game_env() -> Vec<(String, OsString)> {
 mod tests {
     use super::*;
 
-    /// A launcher stand-in: a shell that runs a long child and then a
-    /// line of its own. Sparing it means the line still runs.
+    #[test]
+    fn direct_launch_reports_start_and_immediate_exit() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut run = Run::default();
+        let mut cmd = Command::new("/bin/sh");
+        cmd.current_dir("/").env("ITCHIO_APP", "1").args([
+            "-c",
+            r#"echo "$PWD:$ITCHIO_APP:$1" >&2; exit 7"#,
+            "game",
+            "test",
+        ]);
+        assert!(run_direct(&mut cmd, &tx, &mut run).is_err());
+        assert!(rx.try_recv().is_ok());
+        assert_eq!(run.exit_code, Some(7));
+        assert_eq!(run.stderr_tail.trim(), "/:1:test");
+        game_ended();
+        let mut missing = Command::new("/nonexistent/zitch-test");
+        assert!(run_direct(&mut missing, &tx, &mut run).is_err());
+        drop(tx);
+        assert!(matches!(rx.recv(), Err(std::sync::mpsc::RecvError)));
+    }
+
     #[test]
     fn stop_spares_the_launcher() {
         use std::os::unix::process::CommandExt;
         let mut command = Command::new("/bin/sh");
         command
-            .args(["-c", "sleep 30 & wait $!; echo tidy"])
+            .args(["-c", "sh -c 'sleep 30 & wait $!; echo inner'; echo tidy"])
             .stdout(std::process::Stdio::piped())
             .process_group(0);
         let child = command.spawn().unwrap();
         let group = child.id();
-        // Give the shell time to fork the sleep.
-        let started = std::time::Instant::now();
-        while started.elapsed() < std::time::Duration::from_secs(5)
-            && !std::fs::read_dir("/proc").unwrap().flatten().any(|e| {
-                e.file_name()
-                    .to_str()
-                    .and_then(|n| n.parse::<u32>().ok())
-                    .is_some_and(|pid| pid != group && process_group(pid) == Some(group))
-            })
-        {
-            std::thread::sleep(std::time::Duration::from_millis(20));
+        // Both shells need to finish cleanup after the emulator exits.
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(5) && members(group, false).len() < 2 {
+            std::thread::sleep(Duration::from_millis(20));
         }
         end_group_but_leader(group);
         let output = child.wait_with_output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "tidy");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            "inner\ntidy"
+        );
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 

@@ -9,7 +9,8 @@ use std::sync::OnceLock;
 use serde::Deserialize;
 
 use crate::butlerd::types::{
-    Arch, Candidate, Engine, EngineInfo, Flavor, LaunchStrategy, LaunchTarget, LinuxInfo,
+    Action, Arch, Candidate, Engine, EngineInfo, Flavor, LaunchExternalSelector,
+    LaunchInspectResult, LinuxInfo, Platform,
 };
 
 use super::*;
@@ -17,8 +18,7 @@ use super::*;
 /// What the handhelds ship, assumed when the host's cannot be read.
 pub(super) const FALLBACK_GLIBC_VERSION: (u32, u32) = (2, 38);
 
-/// dash's ROM system ids: what `Launch.GetTargets` runtimes take and
-/// what a ROM payload's `engine.details["system"]` holds.
+/// ROM system IDs used by the library filter and dash engine metadata.
 pub(super) const ROM_IDS: [&str; 25] = [
     "nes",
     "snes",
@@ -128,6 +128,9 @@ pub(super) fn id_for_file(path: &Path) -> Option<&'static str> {
 /// Something in an install folder the firmware can run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Content {
+    Native {
+        path: PathBuf,
+    },
     /// A file the firmware's emulator plays with the system's core;
     /// fantasy console carts count.
     Rom {
@@ -135,7 +138,9 @@ pub enum Content {
         system: &'static System,
     },
     /// A `.love` file, or a folder with `main.lua` at its root.
-    Love { path: PathBuf },
+    Love {
+        path: PathBuf,
+    },
 }
 
 impl Content {
@@ -155,6 +160,7 @@ impl Content {
 
     pub fn label(&self) -> &str {
         match self {
+            Content::Native { .. } => "Linux build",
             Content::Rom { system, .. } => &system.label,
             Content::Love { .. } => "LÖVE",
         }
@@ -162,14 +168,14 @@ impl Content {
 
     pub(super) fn path(&self) -> &Path {
         match self {
-            Content::Rom { path, .. } | Content::Love { path } => path,
+            Content::Native { path } | Content::Rom { path, .. } | Content::Love { path } => path,
         }
     }
 }
 
 /// Whether the firmware can run a file with this name. Used before an
 /// install, when the name is all there is; once installed, butler's
-/// targets decide ([`content_for`]).
+/// inspection identifies the payload ([`content_for`]).
 pub fn runs_here(path: &Path) -> bool {
     Content::for_file(path).is_some() || disc_runs_here(path)
 }
@@ -188,7 +194,7 @@ pub(super) fn is_disc_image(path: &Path) -> bool {
 }
 
 /// The payload flavors the firmware has runtimes for, in dash's words,
-/// for `Launch.GetTargets`.
+/// for filtering uploads before installation.
 pub fn runtimes() -> Vec<String> {
     let mut runtimes = Vec::new();
     if love().is_some() {
@@ -209,8 +215,7 @@ pub fn runtimes() -> Vec<String> {
     runtimes
 }
 
-/// What a payload butler hands us is here, or why this one cannot run
-/// even though the firmware was said to run its kind.
+/// Resolve a game payload to an installed runtime or explain what it needs.
 pub fn content_for(candidate: &Candidate, path: PathBuf) -> Result<Content, String> {
     let engine = candidate.engine.as_ref();
     let id = match candidate.flavor {
@@ -251,118 +256,266 @@ pub fn content_for(candidate: &Candidate, path: PathBuf) -> Result<Content, Stri
     }
 }
 
-/// Something `Launch.GetTargets` listed that this device can run: the
-/// name `Launch` matches a target by (the action's path, relative to the
-/// install folder) and what to call it in a pick.
+/// The entry Butler validates and the runtime we selected for it.
 pub struct LaunchChoice {
-    pub target: String,
+    pub target: LaunchExternalSelector,
+    pub content: Content,
     pub label: String,
 }
 
-/// The AppImages among the targets, which run unpacked ([`unpack`]).
-pub fn appimages(targets: &[LaunchTarget]) -> Vec<PathBuf> {
-    targets
+impl LaunchChoice {
+    pub fn validate(
+        &self,
+        params: &crate::butlerd::types::ExternalLaunchParams,
+    ) -> anyhow::Result<()> {
+        use anyhow::{Context, ensure};
+        let target = params.target.as_ref().context("missing launch target")?;
+        let c = target
+            .candidate
+            .as_ref()
+            .context("missing launch candidate")?;
+        let action = target.action.as_ref();
+        ensure!(
+            Path::new(&params.install_folder).join(&target.relative_path) == self.content.path(),
+            "install folder changed"
+        );
+        ensure!(
+            !action.is_some_and(sandboxed),
+            "This game requires a sandbox, which this device cannot provide"
+        );
+        ensure!(
+            target.relative_path == self.target.relative_path
+                && Some(c.flavor) == self.target.flavor
+                && !helper(c)
+                && Path::new(&target.full_target_path) == self.content.path()
+                && action.map(|a| &a.name) == self.target.action_name.as_ref()
+                && action.map(|a| &a.path) == self.target.action_path.as_ref(),
+            "launch target changed"
+        );
+        match &self.content {
+            Content::Native { .. } => {
+                if let Some(reason) = native_problem(c) {
+                    anyhow::bail!("{reason}");
+                }
+            }
+            other => ensure!(
+                content_for(c, target.full_target_path.clone().into())
+                    .map_err(anyhow::Error::msg)?
+                    == *other,
+                "runtime changed"
+            ),
+        }
+        Ok(())
+    }
+}
+
+fn native_problem(c: &Candidate) -> Option<String> {
+    if c.flavor == Flavor::Script {
+        if let Some(interpreter) = c
+            .script_info
+            .as_ref()
+            .and_then(|s| s.interpreter.as_deref())
+            && interpreter.starts_with('/')
+            && !Path::new(interpreter).is_file()
+        {
+            return Some(format!("needs {interpreter}"));
+        }
+        return None;
+    }
+    if let Some(os) = c
+        .linux_info
+        .as_ref()
+        .and_then(|info| info.os.as_deref())
+        .filter(|os| !os.is_empty())
+    {
+        return Some(format!("is a build for {os}"));
+    }
+    if let Some(loader) = c
+        .linux_info
+        .as_ref()
+        .and_then(|info| info.interpreter.as_deref())
+        && loader.starts_with('/')
+        && !Path::new(loader).is_file()
+    {
+        return Some(format!("needs {loader}"));
+    }
+    if let Some(reason) = c.linux_info.as_ref().and_then(native_blocker) {
+        return Some(reason);
+    }
+    if c.arch.or_else(|| c.linux_info.as_ref()?.arch) != Some(Arch::Arm64) {
+        return Some("needs an arm64 Linux build".into());
+    }
+    None
+}
+
+fn helper(c: &Candidate) -> bool {
+    c.helper.as_ref().is_some_and(|s| !s.is_empty())
+}
+
+fn sandboxed(action: &Action) -> bool {
+    action.sandbox == Some(true)
+}
+
+/// Extraction executes the image, so apply the same restrictions as Play.
+pub fn appimages(scan: &LaunchInspectResult) -> Vec<PathBuf> {
+    scan.candidates
         .iter()
-        .filter_map(|t| t.strategy.as_ref())
-        .filter(|s| {
-            s.strategy == LaunchStrategy::Native && is_appimage(Path::new(&s.full_target_path))
+        .filter(|c| {
+            let p = Path::new(&c.path);
+            c.flavor == Flavor::NativeLinux
+                && is_appimage(p)
+                && unpacked_from(p).is_none()
+                && !helper(c)
+                && native_problem(c).is_none()
+                && !scan.actions.iter().any(|a| {
+                    sandboxed(&a.action)
+                        && a.matches.iter().any(|m| {
+                            m.relative_path == c.path
+                                || m.candidate.as_ref().is_some_and(|mc| mc.path == c.path)
+                        })
+                })
         })
-        .map(|s| PathBuf::from(&s.full_target_path))
+        .map(|c| Path::new(&scan.install_folder).join(&c.path))
         .collect()
 }
 
-/// Sorts butler's launch targets into what runs here, in the order to
-/// offer them, and why the rest do not. An AppImage is offered as the
-/// `AppRun` of its unpacked tree, under the image's name, and what else
-/// the tree holds is neither offered nor counted against it unless it
-/// cannot run here, which rules the image out. A native build is the developer's
-/// own runtime for the game, which beats ours: a PICO-8 export carries
-/// the real player, where the firmware's fake-08 gets some carts wrong. A
-/// fused LÖVE exe is listed once as a native build and once as the
-/// payload inside; the path tells them apart.
-pub fn launch_choices(targets: &[LaunchTarget]) -> (Vec<LaunchChoice>, Vec<String>) {
-    let file_name = |path: &str| {
-        Path::new(path)
-            .file_name()
-            .and_then(|f| f.to_str())
-            .unwrap_or(path)
-            .to_string()
-    };
-    let mut natives: Vec<(Option<PathBuf>, LaunchChoice)> = Vec::new();
-    let mut payloads: Vec<(String, LaunchChoice)> = Vec::new();
-    let mut unrunnable = Vec::new();
-    let mut blocked_images: Vec<PathBuf> = Vec::new();
-    for target in targets {
-        let Some(strategy) = target.strategy.as_ref() else {
-            continue;
-        };
-        let Some(candidate) = strategy.candidate.as_ref() else {
-            continue;
-        };
-        let path = strategy.full_target_path.clone();
-        let action_path = target
-            .action
-            .as_ref()
-            .map_or(candidate.path.clone(), |a| a.path.clone());
-        match strategy.strategy {
-            LaunchStrategy::Runtime => match content_for(candidate, PathBuf::from(&path)) {
-                Ok(content) => {
-                    if !payloads.iter().any(|(p, _)| *p == path) {
-                        let choice = LaunchChoice {
-                            label: format!("{} ({})", file_name(&path), content.label()),
-                            target: action_path,
-                        };
-                        payloads.push((path, choice));
-                    }
-                }
-                Err(reason) => unrunnable.push(reason),
-            },
-            LaunchStrategy::Native => {
-                if is_appimage(Path::new(&path)) {
-                    continue;
-                }
-                let unpacked = unpacked_from(Path::new(&path));
-                let blocked = candidate.linux_info.as_ref().and_then(native_blocker);
-                match (unpacked, blocked) {
-                    (Some((image, _)), Some(reason)) => {
-                        unrunnable
-                            .push(format!("{} {reason}", file_name(&image.to_string_lossy())));
-                        blocked_images.push(image);
-                    }
-                    (Some((_, false)), None) => {}
-                    (Some((image, true)), None) => {
-                        let label =
-                            format!("{} (Linux build)", file_name(&image.to_string_lossy()));
-                        natives.push((
-                            Some(image),
-                            LaunchChoice {
-                                label,
-                                target: action_path,
-                            },
-                        ));
-                    }
-                    (None, Some(reason)) => {
-                        unrunnable.push(format!("{} {reason}", file_name(&path)));
-                    }
-                    (None, None) => natives.push((
-                        None,
-                        LaunchChoice {
-                            label: format!("{} (Linux build)", file_name(&path)),
-                            target: action_path,
-                        },
-                    )),
-                }
-            }
-            _ => {}
+pub fn launch_choices(scan: &LaunchInspectResult) -> (Vec<LaunchChoice>, Vec<String>) {
+    let mut choices = Vec::new();
+    let mut reasons = Vec::new();
+    let mut blocked_images = Vec::new();
+    for c in &scan.candidates {
+        if c.flavor == Flavor::NativeLinux
+            && !helper(c)
+            && let Some((image, _)) = unpacked_from(Path::new(&c.path))
+            && let Some(reason) = native_problem(c)
+        {
+            reasons.push(format!("{} {reason}", image.display()));
+            blocked_images.push(image);
         }
     }
-    let mut choices: Vec<LaunchChoice> = natives
-        .into_iter()
-        .filter(|(image, _)| !image.as_ref().is_some_and(|i| blocked_images.contains(i)))
-        .map(|(_, choice)| choice)
-        .collect();
-    choices.extend(payloads.into_iter().map(|(_, choice)| choice));
-    (choices, unrunnable)
+
+    // A manifest can give the same file several distinct launch actions.
+    // Never offer a bare path in place of a sandboxed action.
+    let mut protected = std::collections::HashSet::new();
+    for entry in &scan.actions {
+        for m in &entry.matches {
+            let Some(c) = &m.candidate else { continue };
+            if sandboxed(&entry.action) {
+                protected.insert(c.path.as_str());
+                reasons.push(format!(
+                    "{} requires a sandbox, which this device cannot provide",
+                    entry.action.name
+                ));
+                continue;
+            }
+            if entry.action.platform.is_some_and(|p| p != Platform::Linux) {
+                continue;
+            }
+            if let Some(choice) = choice(
+                scan,
+                &m.relative_path,
+                c,
+                Some(&entry.action),
+                &blocked_images,
+                &mut reasons,
+            ) {
+                choices.push(choice);
+            }
+        }
+    }
+    if choices.is_empty() {
+        for c in &scan.candidates {
+            if protected.contains(c.path.as_str())
+                || unpacked_from(Path::new(&c.path))
+                    .is_some_and(|(image, _)| protected.contains(image.to_string_lossy().as_ref()))
+            {
+                continue;
+            }
+            if let Some(item) = choice(scan, &c.path, c, None, &blocked_images, &mut reasons) {
+                choices.push(item);
+            }
+        }
+    }
+    choices.sort_by_key(|item| !matches!(item.content, Content::Native { .. }));
+    let mut seen = std::collections::HashSet::new();
+    choices.retain(|item| {
+        seen.insert((
+            item.target.relative_path.clone(),
+            item.target.action_name.clone(),
+            item.target.action_path.clone(),
+        ))
+    });
+    if choices.is_empty() && reasons.is_empty() {
+        reasons.push(
+            if scan.candidates.is_empty() {
+                "No games found in this installation"
+            } else {
+                "This game has no compatible build for this device"
+            }
+            .into(),
+        );
+    }
+    (choices, reasons)
+}
+
+fn choice(
+    scan: &LaunchInspectResult,
+    path: &str,
+    c: &Candidate,
+    action: Option<&Action>,
+    blocked: &[PathBuf],
+    reasons: &mut Vec<String>,
+) -> Option<LaunchChoice> {
+    if helper(c) {
+        return None;
+    }
+    let relative = Path::new(path);
+    let image = unpacked_from(relative);
+    if image
+        .as_ref()
+        .is_some_and(|(file, run)| !run || blocked.contains(file))
+    {
+        return None;
+    }
+    let full = Path::new(&scan.install_folder).join(relative);
+    let content = match c.flavor {
+        Flavor::NativeLinux | Flavor::Script => {
+            if let Some(reason) = native_problem(c) {
+                if image.is_none() {
+                    reasons.push(format!("{path} {reason}"));
+                }
+                return None;
+            }
+            if is_appimage(relative) || is_appimage(Path::new(&c.path)) {
+                return None;
+            }
+            Content::Native { path: full }
+        }
+        Flavor::Love | Flavor::ROM | Flavor::Pico8Cart | Flavor::TIC80Cart => content_for(c, full)
+            .map_err(|reason| reasons.push(reason))
+            .ok()?,
+        _ => return None,
+    };
+    let file = image
+        .as_ref()
+        .map_or(relative, |(p, _)| p.as_path())
+        .file_name()
+        .and_then(|f| f.to_str())
+        .unwrap_or(path);
+    let label = match action {
+        Some(a) => format!("{} — {file} ({})", a.name, content.label()),
+        None => format!("{file} ({})", content.label()),
+    };
+    Some(LaunchChoice {
+        target: LaunchExternalSelector {
+            relative_path: path.into(),
+            flavor: Some(c.flavor),
+            action_name: action.map(|a| a.name.clone()),
+            action_path: action.map(|a| a.path.clone()),
+        },
+        content,
+        label,
+    })
 }
 
 /// Why a Linux build cannot run here, from what butler read out of its
@@ -441,8 +594,6 @@ pub(super) fn scanned_target_fits(target: &ScannedTarget, glibc: (u32, u32)) -> 
     match target.flavor {
         Flavor::NativeLinux => {
             let info = target.linux_info.as_ref();
-            // At launch butler has already dropped builds for other
-            // architectures, so native_blocker lets a missing arch through.
             let arch = info.and_then(|i| i.arch).or(target.arch);
             arch == Some(Arch::Arm64)
                 && info.is_none_or(|i| {

@@ -174,7 +174,12 @@ fn launcher_path(system: &System) -> Option<PathBuf> {
     Some(folder.join(config.launch))
 }
 
-fn launch_rom(system: &System, rom: &Path, env: &HashMap<String, String>) -> Result<()> {
+fn launch_rom(
+    system: &System,
+    rom: &Path,
+    started: &Started,
+    env: &HashMap<String, String>,
+) -> Result<()> {
     let script = launcher_path(system)
         .filter(|script| script.is_file())
         .with_context(|| format!("spruce has no launcher for {}", system.label))?;
@@ -190,7 +195,7 @@ fn launch_rom(system: &System, rom: &Path, env: &HashMap<String, String>) -> Res
         .env_remove("XDG_DATA_HOME")
         .env_remove("SDL_GAMECONTROLLERCONFIG")
         .envs(env);
-    let status = spawn_launcher(&mut command)
+    let status = spawn_launcher(&mut command, started)
         .with_context(|| format!("running {}", script.display()))?
         .wait()
         .with_context(|| format!("waiting for {}", script.display()))?;
@@ -237,9 +242,10 @@ impl Firmware for Spruce {
         _name: &str,
         system: &System,
         rom: &Path,
+        started: &Started,
         env: &HashMap<String, String>,
     ) -> Result<()> {
-        launch_rom(system, rom, env)
+        launch_rom(system, rom, started, env)
     }
 }
 

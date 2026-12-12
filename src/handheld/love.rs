@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 
 use crate::report::Run;
 
@@ -112,6 +112,7 @@ pub(super) fn launch_love(
     path: &Path,
     args: &[String],
     env: &HashMap<String, String>,
+    started: &Started,
     run: &mut Run,
 ) -> Result<()> {
     let love = love().context("no LÖVE on this device")?;
@@ -126,32 +127,8 @@ pub(super) fn launch_love(
         // the desktop probes LÖVE makes first otherwise.
         .env("LOVE_GRAPHICS_USE_OPENGLES", "1")
         .envs(env)
-        .env("LD_LIBRARY_PATH", love_lib_path(&love.libs, &game_env, env))
-        .stderr(std::process::Stdio::piped());
-    let mut child =
-        spawn_group(&mut command).with_context(|| format!("running {}", love.binary.display()))?;
-    game_started(child.id());
-    // Drained as it comes, or the game blocks once the pipe fills.
-    let drain = child
-        .stderr
-        .take()
-        .map(|pipe| std::thread::spawn(move || stderr_tail(pipe)));
-    let status = child
-        .wait()
-        .with_context(|| format!("waiting for {}", love.binary.display()))?;
-    if let Some(tail) = drain.and_then(|d| d.join().ok()) {
-        run.stderr_tail = tail;
-    }
-    run.exit_code = status.code();
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        run.signal = status.signal();
-    }
-    if !status.success() {
-        bail!("love exited with {status}");
-    }
-    Ok(())
+        .env("LD_LIBRARY_PATH", love_lib_path(&love.libs, &game_env, env));
+    run_direct(&mut command, started, run)
 }
 
 /// Takes zitch's own directories out of a game's environment, so it

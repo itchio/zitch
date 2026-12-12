@@ -201,7 +201,6 @@ fn main() -> anyhow::Result<()> {
             None => config_dir.join("apps"),
         },
         prereqs_dir: config_dir.join("prereqs"),
-        game_env: handheld::game_env(),
         // The muxapp bundles its own butler; elsewhere it is the itch app's.
         low_power: handheld::available(),
         simulate_offline: cli.offline,

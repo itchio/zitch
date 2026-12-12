@@ -43,14 +43,15 @@ pub fn unpacked_from(path: &Path) -> Option<(PathBuf, bool)> {
 
 /// Unpacks `appimage` beside itself unless a tree at least as new as it
 /// is already there. The extraction goes to a work directory first so a
-/// half-done one is never taken for finished.
-pub fn unpack(appimage: &Path) -> Result<PathBuf> {
+/// half-done one is never taken for finished. Returns true after extraction.
+pub fn unpack(appimage: &Path) -> Result<bool> {
     let dir = unpacked_dir(appimage);
     let modified = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
     if let (Some(have), Some(want)) = (modified(&dir), modified(appimage))
         && have >= want
+        && dir.join("AppRun").is_file()
     {
-        return Ok(dir);
+        return Ok(false);
     }
     let parent = appimage
         .parent()
@@ -97,7 +98,7 @@ pub fn unpack(appimage: &Path) -> Result<PathBuf> {
     if let Ok(dir_file) = fs::File::open(&dir) {
         let _ = dir_file.set_modified(SystemTime::now());
     }
-    Ok(dir)
+    Ok(true)
 }
 
 #[cfg(test)]

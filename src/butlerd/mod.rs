@@ -9,7 +9,6 @@
 pub mod types;
 
 use std::collections::{HashMap, VecDeque};
-use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::path::Path;
@@ -78,15 +77,7 @@ struct ListenTcp {
 }
 
 impl Daemon {
-    /// `env` is added to the daemon's environment, and so to every
-    /// game it launches.
-    pub fn spawn(
-        butler: &Path,
-        dbpath: &Path,
-        api_url: &str,
-        env: &[(String, OsString)],
-        low_power: bool,
-    ) -> Result<Self> {
+    pub fn spawn(butler: &Path, dbpath: &Path, api_url: &str, low_power: bool) -> Result<Self> {
         if let Some(parent) = dbpath.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating {}", parent.display()))?;
@@ -110,7 +101,6 @@ impl Daemon {
             command.arg("--low-power");
         }
         let mut child = command
-            .envs(env.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -261,6 +251,10 @@ impl Cancel {
 }
 
 impl Client {
+    pub fn is_closed(&self) -> bool {
+        self.inbox.lock().closed
+    }
+
     pub fn cancel_handle(&self) -> std::io::Result<Cancel> {
         let stream = self.writer.lock().unwrap_or_else(|p| p.into_inner());
         stream.try_clone().map(Cancel)

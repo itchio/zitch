@@ -1,10 +1,10 @@
 //! Games on handheld firmwares. A firmware ships emulators for the
 //! systems it knows (PICO-8 and TIC-80 carts among them), and we ship a
 //! LÖVE runtime; most games there are a ROM, a cart or a `.love`.
-//! butler's launch targets say which an install holds ([`content_for`]),
+//! Butler's inspection results say which an install holds ([`content_for`]),
 //! and this module runs them the way the firmware's own menu does: a ROM
 //! or cart through the firmware's launcher, a `.love` through the LÖVE
-//! binary. A Linux build is butler's to launch, through the SDL shim;
+//! binary. Zitch starts Linux builds directly with the SDL shim.
 //! [`native_blocker`] says beforehand when one cannot reach the screen.
 //!
 //! What every firmware shares is here; what differs is behind
@@ -32,7 +32,7 @@ pub use appimage::*;
 pub use content::*;
 pub use display::Handover;
 #[cfg(feature = "sdl-host")]
-pub use display::handed_over;
+pub use display::try_frame;
 pub use love::*;
 pub use running::*;
 
@@ -61,6 +61,7 @@ pub trait Firmware: Sync {
         _name: &str,
         system: &System,
         _rom: &Path,
+        _started: &Started,
         _env: &HashMap<String, String>,
     ) -> Result<()> {
         bail!("{} has no launcher for {}", self.name(), system.label)
@@ -470,21 +471,19 @@ mod tests {
 
     #[test]
     fn an_appimage_is_offered_as_its_unpacked_apprun() {
-        use crate::butlerd::types::{LaunchStrategy, LaunchTarget, StrategyResult};
-        let native = |path: &str, flavor: Flavor, arch: Option<Arch>| LaunchTarget {
-            strategy: Some(StrategyResult {
-                strategy: LaunchStrategy::Native,
-                full_target_path: format!("/games/x/{path}"),
-                candidate: Some(Candidate {
-                    path: path.to_string(),
-                    flavor,
-                    linux_info: arch.map(|arch| LinuxInfo {
-                        arch: Some(arch),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                }),
+        use crate::butlerd::types::LaunchInspectResult;
+        let native = |path: &str, flavor: Flavor, arch: Option<Arch>| Candidate {
+            path: path.to_string(),
+            flavor,
+            linux_info: arch.map(|arch| LinuxInfo {
+                arch: Some(arch),
+                ..Default::default()
             }),
+            ..Default::default()
+        };
+        let scan = |candidates| LaunchInspectResult {
+            install_folder: "/games/x".into(),
+            candidates,
             ..Default::default()
         };
         let image = native("Game.AppImage", Flavor::NativeLinux, Some(Arch::Arm64));
@@ -498,23 +497,125 @@ mod tests {
         };
 
         let (choices, unrunnable) =
-            bare(|| launch_choices(&[image.clone(), run.clone(), inner(Arch::Arm64)]));
+            bare(|| launch_choices(&scan(vec![image.clone(), run.clone(), inner(Arch::Arm64)])));
         assert!(unrunnable.is_empty(), "{unrunnable:?}");
         let labels: Vec<(&str, &str)> = choices
             .iter()
-            .map(|c| (c.label.as_str(), c.target.as_str()))
+            .map(|c| (c.label.as_str(), c.target.relative_path.as_str()))
             .collect();
         assert_eq!(
             labels,
             [("Game.AppImage (Linux build)", "Game.AppImage.d/AppRun")]
         );
 
-        let (choices, unrunnable) = bare(|| launch_choices(&[image, run, inner(Arch::Arm)]));
+        let (choices, unrunnable) =
+            bare(|| launch_choices(&scan(vec![image, run, inner(Arch::Arm)])));
         assert!(choices.is_empty());
         assert_eq!(unrunnable.len(), 1);
         assert!(
             unrunnable[0].starts_with("Game.AppImage is a 32-bit"),
             "{unrunnable:?}"
         );
+    }
+    #[test]
+    fn inspection_keeps_action_identity_and_filters_unsafe_fallbacks() {
+        use crate::butlerd::types::{Action, ActionMatch, InspectedAction, LaunchInspectResult};
+        let script = Candidate {
+            path: "bin/run".into(),
+            flavor: Flavor::Script,
+            ..Default::default()
+        };
+        let entry = |name: &str| InspectedAction {
+            action: Action {
+                name: name.into(),
+                path: "start{{EXT}}".into(),
+                ..Default::default()
+            },
+            matches: vec![ActionMatch {
+                relative_path: "start".into(),
+                candidate: Some(script.clone()),
+            }],
+        };
+        let mut scan = LaunchInspectResult {
+            candidates: vec![
+                script.clone(),
+                Candidate {
+                    helper: Some("crash reporter".into()),
+                    path: "helper".into(),
+                    ..script.clone()
+                },
+                Candidate {
+                    flavor: Flavor::NativeLinux,
+                    path: "foreign".into(),
+                    arch: Some(Arch::Amd64),
+                    ..Default::default()
+                },
+                Candidate {
+                    flavor: Flavor::NativeLinux,
+                    path: "other".into(),
+                    arch: Some(Arch::Arm64),
+                    linux_info: Some(LinuxInfo {
+                        os: Some("freebsd".into()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            ],
+            actions: vec![entry("play"), entry("editor")],
+            ..Default::default()
+        };
+        let (choices, _) = launch_choices(&scan);
+        assert_eq!(choices.len(), 2);
+        for (choice, name) in choices.iter().zip(["play", "editor"]) {
+            assert_eq!(choice.target.relative_path, "start");
+            assert_eq!(choice.target.action_name.as_deref(), Some(name));
+            assert_eq!(choice.target.action_path.as_deref(), Some("start{{EXT}}"));
+            assert_eq!(choice.target.flavor, Some(Flavor::Script));
+        }
+        scan.actions.truncate(1);
+        scan.actions[0].action.sandbox = Some(true);
+        let (choices, reasons) = launch_choices(&scan);
+        assert!(choices.is_empty());
+        assert!(reasons.iter().any(|s| s.contains("sandbox")));
+    }
+
+    #[test]
+    fn fused_executable_selects_and_revalidates_love() {
+        use crate::butlerd::types::{
+            ExternalLaunchParams, ExternalLaunchTarget, LaunchInspectResult,
+        };
+        fake::with(vec![], Some(love_11_5()), || {
+            let exe = Candidate {
+                path: "Game.exe".into(),
+                flavor: Flavor::NativeWindows,
+                ..Default::default()
+            };
+            let love = Candidate {
+                flavor: Flavor::Love,
+                ..exe.clone()
+            };
+            let scan = LaunchInspectResult {
+                install_folder: "/games".into(),
+                candidates: vec![exe.clone(), love.clone()],
+                ..Default::default()
+            };
+            let (choices, _) = launch_choices(&scan);
+            assert_eq!(choices.len(), 1);
+            let choice = &choices[0];
+            assert_eq!(choice.target.flavor, Some(Flavor::Love));
+            let mut params = ExternalLaunchParams {
+                install_folder: "/games".into(),
+                target: Some(ExternalLaunchTarget {
+                    relative_path: "Game.exe".into(),
+                    full_target_path: "/games/Game.exe".into(),
+                    candidate: Some(love),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            choice.validate(&params).unwrap();
+            params.target.as_mut().unwrap().candidate = Some(exe);
+            assert!(choice.validate(&params).is_err());
+        });
     }
 }

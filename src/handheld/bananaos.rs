@@ -215,7 +215,12 @@ impl Drop for OtherPanel {
     }
 }
 
-fn launch_rom(system: &System, rom: &Path, env: &HashMap<String, String>) -> Result<()> {
+fn launch_rom(
+    system: &System,
+    rom: &Path,
+    started: &Started,
+    env: &HashMap<String, String>,
+) -> Result<()> {
     let sections = read_systems();
     let own_perf = sections
         .iter()
@@ -244,7 +249,7 @@ fn launch_rom(system: &System, rom: &Path, env: &HashMap<String, String>) -> Res
 
     set_perf(section.perf.as_deref().unwrap_or("balanced"));
     let panel = OtherPanel::light();
-    let status = spawn_launcher(&mut command)
+    let status = spawn_launcher(&mut command, started)
         .with_context(|| format!("running {program}"))
         .and_then(|mut child| {
             child
@@ -313,9 +318,10 @@ impl Firmware for BananaOs {
         _name: &str,
         system: &System,
         rom: &Path,
+        started: &Started,
         env: &HashMap<String, String>,
     ) -> Result<()> {
-        launch_rom(system, rom, env)
+        launch_rom(system, rom, started, env)
     }
 
     fn smooth_edges(&self) -> bool {

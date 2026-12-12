@@ -117,49 +117,38 @@ The trait hooks cover:
 
 Handhelds run ROMs and fantasy console carts through the firmware's emulators,
 LÖVE games through the bundled LÖVE runtime, and native arm64 Linux builds
-through butler and the SDL shim.
+through the SDL shim.
 
-The "Playable here" filter keeps games whose uploads itch.io has scanned and
-found something for the device; not every upload is scanned, so the filter only
-hides and Install is offered for every game. On handhelds, zitch judges an
-upload by its file name instead of itch's platform tags, and accepts archives
-with no platform tags too, since that is how most uploads arrive. butler
-unpacks the archive, and Play asks butler's `Launch.GetTargets` what it holds,
-naming the runtimes available here (`handheld::runtimes`).
+The "Playable here" filter uses itch.io's upload scans to find games for
+the device. You can still install unscanned games. Zitch also checks file
+names and accepts archives with no platform tags.
 
-A ROM, cart, or LÖVE payload comes back as a `runtime` target with dash's
-engine record; an arm64 Linux build comes back as a `native` target. Every
-runnable choice is offered together, Linux builds first: the developer's own
-build is the real engine where the firmware's core may be a reimplementation
-(a PICO-8 Raspberry Pi export is the official player, whereas fake-08 rejects
-newer cart syntax). One choice launches at once; more and the user picks. The
-pick goes to butler's `Launch`:
+Play calls `Launch.Inspect` with `deepProbe` enabled. Zitch offers compatible
+manifest actions first, then falls back to scanned candidates if needed.
+It skips helpers and checks each payload against the firmware's capabilities.
+A sandbox request in the cave settings or a manifest action blocks that
+launch because the handheld cannot provide isolation.
 
-- A payload comes back in a `RuntimeLaunch` request, which zitch answers by
-  running it (`src/handheld/`) and replying when it exits.
-- A Linux build is launched by butler itself, through the SDL shim.
+Zitch passes the selected relative path and flavor to `Launch.External`,
+including the original name and path for a manifest action. Butler locks
+the installation, checks the license, validates the selection and sends
+`ExternalLaunch` with the arguments and environment. Zitch hands over the
+display and starts the process in its own group. It replies with
+`started: true` after spawn, then answers `ExternalLaunch.Wait` once the
+game and its launcher have finished. A failed spawn returns `started: false`.
+Butler records playtime for acknowledged starts and releases the lock.
 
-butler tracks the run either way, so play time and the itch.io session are
-recorded. From Play to the game's exit, the screen belongs to the game: a
-"Launching" curtain covers the interface while butler sets the run up (B
-cancels), then zitch's window hides and takes no input until the game exits.
+Zitch checks the architecture, interpreter, glibc requirements and display
+libraries of Linux builds. When no choice works, the picker explains why.
+Games must bring their own dependencies or use the firmware's libraries.
+The handheld launch path skips desktop prerequisite installers.
 
-Before a Linux build is offered, its deep-probe record is checked
-(`handheld::native_blocker`): a 32-bit ARM or x86 build, a bundled SDL2 without
-the dynamic API, SDL3, a GLFW or X11 build, or a glibc newer than the host
-firmware's is filtered out with the reason, which becomes the failure message
-when nothing else can run.
-
-Each runtime is launched without zitch's `HOME` and `XDG_*` variables so it
-uses the firmware's config directory rather than zitch's. A LÖVE game is given
-the `HOME` the firmware has for games, where it keeps its saves: `/data/home`
-on BananaOS, the root user's own on the others. Quitting a ROM from
-zitch signals the emulator's process group while sparing the firmware's launch
-script so it can finish its housekeeping; any process still alive three seconds
-after `SIGTERM` is sent `SIGKILL` (muOS's `muxretro`, for instance, ignores
-`SIGTERM`). When zitch itself quits during a game, it ends the game the same
-way first, waiting at most 1.5 s, since the game's group (butler puts a Linux
-build in one of its own too) is out of reach of a quit that signals zitch's.
+Emulators use the firmware's configuration directories. LÖVE saves under
+the game's `HOME`, which is `/data/home` on BananaOS and the root user's
+home on the other firmwares. When you quit a ROM, zitch signals the emulator
+and lets the firmware scripts finish their cleanup. After three seconds it
+sends `SIGKILL` to processes that ignored `SIGTERM`, including muOS's
+`muxretro`. When zitch itself quits during a game, it allows 1.5 seconds.
 
 ### ROMs and fantasy console carts
 
@@ -200,8 +189,12 @@ and quit via their own quit option or the firmware's kill combo.
 
 ### Linux builds and AppImages
 
-Native arm64 builds go through butler's launcher as on a desktop, with
-`handheld::game_env` adjusting their environment:
+Zitch starts arm64 Linux builds and scripts in Butler's prepared working
+directory with the selected action's arguments. It captures stderr and the
+exit status directly. The game inherits the app's home directory. When
+zitch creates `.itch/temp` for the run, it sets `TMP` and `TEMP` to that
+directory and removes it on exit.
+`handheld::game_env` adds the following settings.
 
 - `SDL_DYNAMIC_API` pointing at `libzitch-sdl.so`, built from
   `handheld/sdl-dynapi.c` by `make handheld` and deployed next to `zitch`.
@@ -215,12 +208,9 @@ An AppImage (e.g. Cro-Mag Rally, https://jorio.itch.io/cromagrally) mounts
 itself with FUSE 2, which handheld firmwares lack. Before launch choices are
 built, Play unpacks each AppImage next to itself using its own
 `--appimage-extract` into `<name>.AppImage.d` (`handheld::unpack`, cached by
-modification time) and queries butler again with `unpackedAppImages` set (on
-both `Launch.GetTargets` and `Launch`). That causes dash to drop an image whose
-`<name>.AppImage.d/AppRun` exists, so the second listing names `AppRun`, which
-is offered under the image's name. Other executables inside the unpacked tree
-are hidden unless butler's probe says one cannot run here, which rules the
-image out with that reason.
+modification time). Zitch repeats inspection only after extracting new
+content. It offers the tree's `AppRun` under the image's name and checks
+the Linux executables inside the tree for compatibility.
 
 Only an SDL2 built with the dynamic API enabled (the default) can be routed. A
 game with it disabled, or using SDL3 or another windowing library, cannot open
@@ -371,7 +361,9 @@ make handheld-glyph                       # render handheld/glyph.svg as Jacaran
 
 - `handheld-deploy` does **not** copy `butler`: copy `butler`, `7z.so`, and
   `libc7zip.so` (from `target/handheld-butler/` or a `.muxapp`) into
-  `/mnt/mmc/MUOS/application/zitch/` once. `handheld-muxapp` bundles them via
+  `/mnt/mmc/MUOS/application/zitch/`. Use a Butler build with `Launch.Inspect`
+  and `Launch.External`. Refresh the cached binary when switching protocols.
+  `handheld-muxapp` bundles them via
   `handheld-stage`.
 - **`.muxapp` archive:** A plain zip whose top level is the `zitch/` app
   folder, unpacked with `unzip -o` into the Applications directory by muOS's
@@ -601,9 +593,8 @@ make bananaos-shot   HANDHELD=root@<ip>   # deploy, launch from banana-ui, fetch
   drops DRM master once the user picks what to run, then reclaims master and
   restores any CRTC that changed once the game exits (LÖVE puts back the
   framebuffer it found, whereas RetroArch leaves CRTCs empty, which would cause
-  `EBUSY` on subsequent flips). It retries for up to 5 s: quitting a Linux
-  build only drops butler's connection, and the game holds master until
-  butler has ended it.
+  `EBUSY` on subsequent flips). It allows up to five seconds for the driver
+  to release the display.
 - **ROMs and emulators:** Systems come from `/run/banana/systems.conf` (the
   image's list with the card's merged over it; falls back to
   `/etc/banana/systems.conf`). Each section's `run` line is the launcher (e.g.
