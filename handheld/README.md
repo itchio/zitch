@@ -126,6 +126,11 @@ names and accepts archives with no platform tags.
 Play calls `Launch.Inspect` with `deepProbe` enabled. Zitch offers compatible
 manifest actions first, then falls back to scanned candidates if needed.
 It skips helpers and checks each payload against the firmware's capabilities.
+Among compatible fallback Linux launchers, Zitch keeps those closest to the
+install root. If exactly one of those is a script, it wins. Unpacked AppImages
+count at the depth of the original image. Compatible ROMs, cartridges and
+LÖVE games remain available alongside the Linux choices.
+
 A sandbox request in the cave settings or a manifest action blocks that
 launch because the handheld cannot provide isolation.
 

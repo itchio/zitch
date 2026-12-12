@@ -315,6 +315,8 @@ fn native_problem(c: &Candidate) -> Option<String> {
             .script_info
             .as_ref()
             .and_then(|s| s.interpreter.as_deref())
+            // Dash keeps the entire shebang, including interpreter arguments.
+            .and_then(|line| line.split_ascii_whitespace().next())
             && interpreter.starts_with('/')
             && !Path::new(interpreter).is_file()
         {
@@ -424,6 +426,7 @@ pub fn launch_choices(scan: &LaunchInspectResult) -> (Vec<LaunchChoice>, Vec<Str
         }
     }
     if choices.is_empty() {
+        let mut natives = Vec::new();
         for c in &scan.candidates {
             if protected.contains(c.path.as_str())
                 || unpacked_from(Path::new(&c.path))
@@ -431,9 +434,26 @@ pub fn launch_choices(scan: &LaunchInspectResult) -> (Vec<LaunchChoice>, Vec<Str
             {
                 continue;
             }
-            if let Some(item) = choice(scan, &c.path, c, None, &blocked_images, &mut reasons) {
+            let Some(item) = choice(scan, &c.path, c, None, &blocked_images, &mut reasons) else {
+                continue;
+            };
+            if matches!(item.content, Content::Native { .. }) {
+                // AppRun stands in for the image one level above it.
+                let unpacked = unpacked_from(Path::new(&c.path)).is_some();
+                natives.push((c.depth - i64::from(unpacked), item));
+            } else {
                 choices.push(item);
             }
+        }
+        // Only compatible native launchers compete. Keep runtime payloads
+        // available even when a wrapper script wins over its binaries.
+        if let Some(depth) = natives.iter().map(|(depth, _)| *depth).min() {
+            natives.retain(|(d, _)| *d == depth);
+            let is_script = |item: &LaunchChoice| item.target.flavor == Some(Flavor::Script);
+            if natives.iter().filter(|(_, item)| is_script(item)).count() == 1 {
+                natives.retain(|(_, item)| is_script(item));
+            }
+            choices.extend(natives.into_iter().map(|(_, item)| item));
         }
     }
     choices.sort_by_key(|item| !matches!(item.content, Content::Native { .. }));

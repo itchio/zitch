@@ -517,6 +517,84 @@ mod tests {
             "{unrunnable:?}"
         );
     }
+
+    #[test]
+    fn fallback_narrows_only_compatible_native_choices() {
+        use crate::butlerd::types::{LaunchInspectResult, ScriptInfo};
+        let candidate = |path: &str, flavor| Candidate {
+            path: path.into(),
+            depth: path.split('/').count() as i64,
+            flavor,
+            arch: (flavor == Flavor::NativeLinux).then_some(Arch::Arm64),
+            ..Default::default()
+        };
+        let paths = |candidates| {
+            let scan = LaunchInspectResult {
+                candidates,
+                ..Default::default()
+            };
+            fake::with(vec![], Some(love_11_5()), || {
+                launch_choices(&scan)
+                    .0
+                    .into_iter()
+                    .map(|choice| choice.target.relative_path)
+                    .collect::<Vec<_>>()
+            })
+        };
+        let root = candidate("game", Flavor::NativeLinux);
+        let deep = candidate("bin/game", Flavor::NativeLinux);
+        let script = candidate("run.sh", Flavor::Script);
+        let love = candidate("data/game.love", Flavor::Love);
+        assert_eq!(paths(vec![deep.clone(), root.clone()]), ["game"]);
+        assert_eq!(
+            paths(vec![love, root.clone(), script.clone(), deep.clone()]),
+            ["run.sh", "data/game.love"]
+        );
+        assert_eq!(
+            paths(vec![
+                script,
+                candidate("edit.sh", Flavor::Script),
+                root.clone()
+            ]),
+            ["run.sh", "edit.sh", "game"]
+        );
+        let missing = Candidate {
+            script_info: Some(ScriptInfo {
+                interpreter: Some("/missing/interpreter -e".into()),
+            }),
+            ..candidate("broken.sh", Flavor::Script)
+        };
+        assert_eq!(paths(vec![missing, deep]), ["bin/game"]);
+        assert_eq!(
+            paths(vec![
+                root,
+                candidate("Demo.AppImage.d/AppRun", Flavor::NativeLinux)
+            ]),
+            ["game", "Demo.AppImage.d/AppRun"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn script_interpreter_check_accepts_shebang_arguments() {
+        use crate::butlerd::types::{LaunchInspectResult, ScriptInfo};
+        for interpreter in ["/bin/sh -e", "/bin/sh\t-e"] {
+            let scan = LaunchInspectResult {
+                candidates: vec![Candidate {
+                    path: "run.sh".into(),
+                    flavor: Flavor::Script,
+                    script_info: Some(ScriptInfo {
+                        interpreter: Some(interpreter.into()),
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let (choices, reasons) = launch_choices(&scan);
+            assert_eq!(choices.len(), 1, "{reasons:?}");
+        }
+    }
+
     #[test]
     fn inspection_keeps_action_identity_and_filters_unsafe_fallbacks() {
         use crate::butlerd::types::{Action, ActionMatch, InspectedAction, LaunchInspectResult};
