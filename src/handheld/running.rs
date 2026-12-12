@@ -127,7 +127,7 @@ pub fn launch(
 pub(super) fn run_direct(command: &mut Command, started: &Started, run: &mut Run) -> Result<()> {
     let program = command.get_program().to_string_lossy().into_owned();
     command.stderr(std::process::Stdio::piped());
-    let mut child = spawn(command, false, started)
+    let (mut child, spawned) = spawn(command, false, started)
         .with_context(|| format!("running {program} (check the executable and its interpreter)"))?;
     let drain = child
         .stderr
@@ -136,6 +136,7 @@ pub(super) fn run_direct(command: &mut Command, started: &Started, run: &mut Run
     let status = child
         .wait()
         .with_context(|| format!("waiting for {program}"))?;
+    let elapsed = spawned.elapsed();
     if let Some(tail) = drain.and_then(|d| d.join().ok()) {
         run.stderr_tail = tail;
     }
@@ -146,7 +147,12 @@ pub(super) fn run_direct(command: &mut Command, started: &Started, run: &mut Run
         run.signal = status.signal();
     }
     if !status.success() && !STOPPED.load(Ordering::SeqCst) {
-        bail!("{program} exited with {status}");
+        // Match Butler's native launcher. Firmware quit shortcuts can kill
+        // a game by signal, so keep late exits in diagnostics only.
+        if elapsed <= Duration::from_secs(10) {
+            bail!("{program} exited with {status}");
+        }
+        log::warn!("{program} exited with {status} after {elapsed:?}");
     }
     Ok(())
 }
@@ -351,14 +357,14 @@ pub(super) fn spawn_launcher(
     command: &mut Command,
     started: &Started,
 ) -> std::io::Result<std::process::Child> {
-    spawn(command, true, started)
+    spawn(command, true, started).map(|(child, _)| child)
 }
 
 fn spawn(
     command: &mut Command,
     launcher: bool,
     started: &Started,
-) -> std::io::Result<std::process::Child> {
+) -> std::io::Result<(std::process::Child, Instant)> {
     if STOPPED.load(Ordering::SeqCst) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::Interrupted,
@@ -388,7 +394,7 @@ fn spawn(
         firmware.game_started(child.id());
     }
     let _ = started.send(at);
-    Ok(child)
+    Ok((child, at))
 }
 
 /// Copies a game's stderr to ours until it closes, keeping the last

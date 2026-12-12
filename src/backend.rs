@@ -42,7 +42,7 @@ use crate::playable::{
     CollectionFilter, UploadDetail, scans_decide, upload_detail, upload_platform_names,
     upload_runs_here,
 };
-use crate::report::{Report, Run};
+use crate::report::{Report, Run, Strategy};
 
 pub struct Config {
     pub butler: PathBuf,
@@ -941,7 +941,7 @@ impl Session<'_> {
                     }
                     _ => Launched::Ran,
                 };
-                finish(emit, outcome, Some(run));
+                finish(emit, outcome, (run != Run::default()).then_some(run));
                 Ok(())
             },
         );
@@ -1467,7 +1467,11 @@ fn launch(
         }
         errors.push_back(line);
     });
-    if result.is_err() {
+    if target.is_none() && run.strategy == Some(Strategy::Native) {
+        // Butler sends a supervised native game's stderr as error logs.
+        let lines: Vec<_> = errors.iter().map(String::as_str).collect();
+        run.stderr_tail = crate::report::tail(&lines.join("\n"), crate::report::STDERR_TAIL).into();
+    } else if result.is_err() {
         errors.extend(run.stderr_tail.lines().map(str::to_owned));
     }
     let result = result.map_err(|error| LaunchFailure {
@@ -1505,6 +1509,7 @@ impl GameWorker {
         name: &str,
         emit: &Emitter,
         quit: &AtomicBool,
+        run: &mut Run,
     ) -> Result<Self> {
         choice.validate(&params)?;
         if quit.load(Ordering::Relaxed) {
@@ -1529,7 +1534,10 @@ impl GameWorker {
                 _display: display,
             }),
             Err(_) => {
-                let (_, result, _) = thread.join().map_err(|_| anyhow!("game worker panicked"))?;
+                // A failed spawn has no Wait callback to collect its diagnostics.
+                let (attempt, result, _) =
+                    thread.join().map_err(|_| anyhow!("game worker panicked"))?;
+                *run = attempt;
                 result?;
                 bail!("game exited before reporting startup")
             }
@@ -1601,7 +1609,10 @@ impl LaunchCall<'_> {
         let mut incoming = |incoming| match incoming {
             Incoming::Notification { method, params } => {
                 match AnyNotification::decode(&method, params) {
-                    Ok(AnyNotification::LaunchRunning(_)) => {
+                    Ok(AnyNotification::LaunchRunning(n)) => {
+                        if n.pid.is_some() {
+                            run.strategy = Some(Strategy::Native);
+                        }
                         desktop_start = Some(Instant::now());
                         emit.send(Event::LaunchRunning);
                     }
@@ -1645,7 +1656,9 @@ impl LaunchCall<'_> {
                             target
                                 .context("unexpected external launch")
                                 .and_then(|choice| {
-                                    GameWorker::start(choice, params, self.name, emit, self.quit)
+                                    GameWorker::start(
+                                        choice, params, self.name, emit, self.quit, run,
+                                    )
                                 });
                         let ok = spawn.is_ok();
                         match spawn {
@@ -1703,7 +1716,7 @@ impl LaunchCall<'_> {
         } else {
             std::fs::create_dir_all(&config.prereqs_dir)
                 .with_context(|| format!("creating {}", config.prereqs_dir.display()))?;
-            client.call_streaming(
+            let result = client.call_streaming(
                 LaunchParams {
                     cave_id: cave_id.into(),
                     profile_id: Some(profile_id),
@@ -1711,8 +1724,10 @@ impl LaunchCall<'_> {
                     ..Default::default()
                 },
                 incoming,
-            )?;
+            );
+            // Quitting a supervised game closes the RPC connection.
             run.seconds = desktop_start.map(|at| at.elapsed().as_secs());
+            result?;
         }
         Ok(())
     }
@@ -2860,6 +2875,106 @@ fn all_caves(client: &Client) -> Result<Vec<Cave>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_disconnect_preserves_native_run() {
+        use std::io::{BufRead, BufReader, Write};
+
+        // A supervised quit ends the connection without a Launch reply.
+        let (client, mut server) = Client::test_pair();
+        let peer = std::thread::spawn(move || {
+            let mut line = String::new();
+            BufReader::new(&server).read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&line).unwrap()["method"],
+                "Launch"
+            );
+            server.write_all(concat!(
+                "{\"method\":\"LaunchRunning\",\"params\":{\"pid\":42}}\n",
+                "{\"method\":\"Log\",\"params\":{\"level\":\"error\",\"message\":\"from game\"}}\n",
+            ).as_bytes()).unwrap();
+        });
+        let config = Config {
+            butler: PathBuf::new(),
+            dbpath: PathBuf::new(),
+            api_key: None,
+            profile_id: None,
+            api_url: String::new(),
+            install_dir: PathBuf::new(),
+            prereqs_dir: std::env::temp_dir(),
+            low_power: false,
+            simulate_offline: true,
+        };
+        let emit = Emitter {
+            events: mpsc::channel().0,
+            waker: Waker::default(),
+        };
+        let (result, run) = launch(
+            &client,
+            &config,
+            &Prompts::default(),
+            1,
+            "cave",
+            None,
+            "game",
+            &emit,
+            &AtomicBool::new(false),
+        );
+        peer.join().unwrap();
+        assert_eq!(result.unwrap_err().log, ["from game"]);
+        assert_eq!(run.strategy, Some(Strategy::Native));
+        assert!(run.seconds.is_some());
+        assert_eq!(run.stderr_tail, "from game");
+    }
+
+    #[test]
+    fn failed_spawn_keeps_the_attempt_without_playtime() {
+        use crate::butlerd::types::{
+            Candidate, ExternalLaunchParams, ExternalLaunchTarget, Flavor, LaunchInspectResult,
+        };
+        let folder = std::env::temp_dir().join(format!("zitch-missing-{}", std::process::id()));
+        assert!(!folder.exists());
+        let scan = LaunchInspectResult {
+            install_folder: folder.to_string_lossy().into_owned(),
+            candidates: vec![Candidate {
+                path: "game.sh".into(),
+                flavor: Flavor::Script,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let choice = crate::handheld::launch_choices(&scan).0.remove(0);
+        let params = ExternalLaunchParams {
+            working_directory: Some(scan.install_folder.clone()),
+            install_folder: scan.install_folder,
+            target: Some(ExternalLaunchTarget {
+                relative_path: "game.sh".into(),
+                full_target_path: folder.join("game.sh").to_string_lossy().into_owned(),
+                candidate: scan.candidates.into_iter().next(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut run = Run::default();
+        let emit = Emitter {
+            events: mpsc::channel().0,
+            waker: Waker::default(),
+        };
+        assert!(
+            GameWorker::start(
+                &choice,
+                params,
+                "game",
+                &emit,
+                &AtomicBool::new(false),
+                &mut run
+            )
+            .is_err()
+        );
+        assert_eq!(run.strategy, Some(Strategy::Native));
+        assert_eq!(run.launch_target.as_deref(), Some("native game.sh"));
+        assert_eq!(run.seconds, None);
+    }
 
     #[test]
     fn butler_version_labels() {
