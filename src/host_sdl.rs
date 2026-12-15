@@ -365,14 +365,20 @@ pub fn run(
             wait = wait.min(QUIT_POLL);
         }
         let due = Instant::now() + wait.min(LONGEST_WAIT);
-        let mut sdl_events: Vec<Event> = event_pump.poll_iter().collect();
-        while sdl_events.is_empty() {
+        let mut poll_events = || {
+            event_pump
+                .poll_iter()
+                .filter_map(|event| pads.frame_event(event, hidden))
+                .collect::<Vec<_>>()
+        };
+        let mut events = poll_events();
+        while events.is_empty() {
             let now = Instant::now();
             let poll = if hidden { HIDDEN_POLL } else { POLL };
             if now >= due || wake.wait(poll.min(due - now)) {
                 break;
             }
-            sdl_events = event_pump.poll_iter().collect();
+            events = poll_events();
             if let Some(stats) = &mut stats {
                 stats.polls += 1;
                 stats.report();
@@ -380,7 +386,7 @@ pub fn run(
         }
         if let Some(stats) = &mut stats {
             stats.passes += 1;
-            stats.input += u32::from(!sdl_events.is_empty());
+            stats.input += u32::from(!events.is_empty());
         }
         let (w, _) = sdl_window.size();
         let (pw, ph) = sdl_window.drawable_size();
@@ -388,7 +394,18 @@ pub fn run(
         let ppp = ctx.pixels_per_point();
         // SDL reports the pointer in window units; egui wants points.
         let to_points = native_ppp / ppp;
-        for event in sdl_events {
+        for event in events {
+            let event = match event {
+                FrameEvent::Axis(action) => {
+                    if app.screens_off() {
+                        app.wake_screens();
+                    } else {
+                        let _ = pad_tx.send(action);
+                    }
+                    continue;
+                }
+                FrameEvent::Sdl(event) => event,
+            };
             match event {
                 Event::Quit { .. } => break 'frames,
                 Event::ControllerDeviceAdded { which, .. } => {
@@ -416,15 +433,6 @@ pub fn run(
                     }
                 }
                 Event::ControllerButtonUp { button, .. } => pads.release(button),
-                Event::ControllerAxisMotion { axis, value, .. } => {
-                    if let Some(action) = pads.axis(axis, value) {
-                        if app.screens_off() {
-                            app.wake_screens();
-                        } else {
-                            let _ = pad_tx.send(action);
-                        }
-                    }
-                }
                 other => input.translate(other, to_points, egui::vec2(pw as f32, ph as f32) / ppp),
             }
         }
@@ -953,6 +961,11 @@ fn key(keycode: Keycode) -> Option<egui::Key> {
     })
 }
 
+enum FrameEvent {
+    Sdl(Event),
+    Axis(Action),
+}
+
 /// Open controllers and their held state. Buttons that mean a direction
 /// repeat while held, the same as a stick.
 struct Pads {
@@ -1054,6 +1067,21 @@ impl Pads {
         self.dpad.update(x, y).map(Action::MoveFocus)
     }
 
+    /// A resting stick can send dozens of events a second. Track releases
+    /// and repeats even while waiting, but only wake for an actual move.
+    /// Queue it in order with buttons and other input. SDL also reports
+    /// the raw joystick motion, which we never use.
+    fn frame_event(&mut self, event: Event, hidden: bool) -> Option<FrameEvent> {
+        match event {
+            Event::JoyAxisMotion { .. } => None,
+            Event::ControllerAxisMotion { .. } if hidden => None,
+            Event::ControllerAxisMotion { axis, value, .. } => {
+                self.axis(axis, value).map(FrameEvent::Axis)
+            }
+            other => Some(FrameEvent::Sdl(other)),
+        }
+    }
+
     fn axis(&mut self, axis: Axis, value: i16) -> Option<Action> {
         let unit = value as f32 / i16::MAX as f32;
         match axis {
@@ -1101,7 +1129,55 @@ impl Pads {
 
 #[cfg(test)]
 mod tests {
-    use super::slow_small_triangles;
+    use super::{Action, Axis, Event, FrameEvent, Pads, slow_small_triangles};
+    use crate::actions::Direction;
+
+    fn motion(axis: Axis, value: i16) -> Event {
+        Event::ControllerAxisMotion {
+            timestamp: 0,
+            which: 0,
+            axis,
+            value,
+        }
+    }
+
+    #[test]
+    fn stick_noise_and_release_do_not_wake_the_frame_loop() {
+        let mut pads = Pads::new();
+        let raw = Event::JoyAxisMotion {
+            timestamp: 0,
+            which: 0,
+            axis_idx: 0,
+            value: 113,
+        };
+        assert!(pads.frame_event(raw, false).is_none());
+        assert!(pads.frame_event(motion(Axis::LeftX, 113), false).is_none());
+        assert!(matches!(
+            pads.frame_event(motion(Axis::LeftX, i16::MAX), false),
+            Some(FrameEvent::Axis(Action::MoveFocus(Direction::Right)))
+        ));
+        assert!(pads.stick.deadline().is_some());
+        assert!(pads.frame_event(motion(Axis::LeftX, 0), false).is_none());
+        assert!(pads.stick.deadline().is_none());
+    }
+
+    #[test]
+    fn trigger_only_wakes_for_a_page_move_while_visible() {
+        let mut pads = Pads::new();
+        let press = || motion(Axis::TriggerRight, i16::MAX);
+        assert!(pads.frame_event(press(), true).is_none());
+        assert!(pads.triggers.deadline().is_none());
+        assert!(matches!(
+            pads.frame_event(press(), false),
+            Some(FrameEvent::Axis(Action::MoveFocus(Direction::PageDown)))
+        ));
+        assert!(pads.frame_event(press(), false).is_none());
+        assert!(
+            pads.frame_event(motion(Axis::TriggerRight, 0), false)
+                .is_none()
+        );
+        assert!(pads.triggers.deadline().is_none());
+    }
 
     #[test]
     fn smoothing_goes_off_only_on_the_slow_mesa() {
