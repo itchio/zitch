@@ -205,6 +205,40 @@ $(HANDHELD_LOVE)/love:
 
 handheld-love: $(HANDHELD_LOVE)/love
 
+# LÖVE's libtheoradec.so.1, which muOS Supernova replaced with libtheora
+# 1.2's libtheoradec.so.2: the decoder from libtheora 1.1.1's source, put in
+# LÖVE's libs. Debian's build links libcairo, which the firmware lacks.
+# libogg supplies only headers. The loop flag covers an out-of-bounds read in
+# decode.c that newer gcc would otherwise optimise on.
+THEORA_URL = https://downloads.xiph.org/releases/theora/libtheora-1.1.1.tar.bz2
+THEORA_SHA256 = b6ae1ee2fa3d42ac489287d3ec34c5885730b1296f0801ae577a35193d3affbc
+OGG_URL = https://downloads.xiph.org/releases/ogg/libogg-1.3.5.tar.gz
+OGG_SHA256 = 0eb4b4b9420a0f51db142ba3f9c64b333f826532dc0f48c6410ae51f4799b664
+THEORA_SRC = target/theora-src
+THEORA_DEC = apiwrapper bitpack decapiwrapper decinfo decode dequant fragment huffdec idct info internal quant state
+HANDHELD_THEORA ?= target/handheld-theora
+$(HANDHELD_THEORA)/libtheoradec.so.1:
+	rm -rf $(THEORA_SRC) $(HANDHELD_THEORA)
+	mkdir -p $(THEORA_SRC) $(HANDHELD_THEORA)
+	curl -sSfL -o $(THEORA_SRC)/theora.tar.bz2 $(THEORA_URL)
+	curl -sSfL -o $(THEORA_SRC)/ogg.tar.gz $(OGG_URL)
+	printf '%s  %s\n' $(THEORA_SHA256) $(THEORA_SRC)/theora.tar.bz2 $(OGG_SHA256) $(THEORA_SRC)/ogg.tar.gz | sha256sum -c --quiet \
+		|| { echo "error: libtheora or libogg source does not match its SHA256." >&2; rm -rf $(THEORA_SRC); exit 1; }
+	tar -xjf $(THEORA_SRC)/theora.tar.bz2 -C $(THEORA_SRC) --strip-components=1
+	mkdir -p $(THEORA_SRC)/ogg-include
+	tar -xzf $(THEORA_SRC)/ogg.tar.gz -C $(THEORA_SRC)/ogg-include --strip-components=2 \
+		libogg-1.3.5/include/ogg/ogg.h libogg-1.3.5/include/ogg/os_types.h
+	printf '%s\n' '#include <stdint.h>' \
+		'typedef int16_t ogg_int16_t; typedef uint16_t ogg_uint16_t;' \
+		'typedef int32_t ogg_int32_t; typedef uint32_t ogg_uint32_t;' \
+		'typedef int64_t ogg_int64_t; typedef uint64_t ogg_uint64_t;' >$(THEORA_SRC)/ogg-include/ogg/config_types.h
+	aarch64-linux-gnu-gcc -shared -fPIC -O2 -w -fno-aggressive-loop-optimizations \
+		-I$(THEORA_SRC)/include -I$(THEORA_SRC)/ogg-include -L$(SYSROOT) \
+		-Wl,-soname,libtheoradec.so.1 -Wl,--version-script=$(THEORA_SRC)/lib/Version_script-dec \
+		-o $(THEORA_SRC)/libtheoradec.so.1 $(THEORA_DEC:%=$(THEORA_SRC)/lib/%.c)
+	aarch64-linux-gnu-strip -o $(HANDHELD_THEORA)/libtheoradec.so.1 $(THEORA_SRC)/libtheoradec.so.1
+	cp $(THEORA_SRC)/COPYING $(HANDHELD_THEORA)/theora.LICENSE
+
 # The list icon mux_launch.sh names with ICON:, for the active theme's glyph
 # dir. Jacaranda themes use 26x26 grayscale+alpha PNGs (color type 4, not
 # RGBA); Andromeda themes use 80x80 black-filled SVGs. Both are deployed and
@@ -219,12 +253,12 @@ $(HANDHELD_GLYPH_SVG): handheld/glyph.svg
 
 handheld-glyph: $(HANDHELD_GLYPH) $(HANDHELD_GLYPH_SVG)
 
-handheld-deploy: handheld-host handheld $(HANDHELD_LOVE)/love $(HANDHELD_GL4ES)/libGL.so.1 $(HANDHELD_GLYPH) $(HANDHELD_GLYPH_SVG)
+handheld-deploy: handheld-host handheld $(HANDHELD_LOVE)/love $(HANDHELD_THEORA)/libtheoradec.so.1 $(HANDHELD_GL4ES)/libGL.so.1 $(HANDHELD_GLYPH) $(HANDHELD_GLYPH_SVG)
 	ssh $(HANDHELD) 'mkdir -p $(HANDHELD_APP)/libs $(HANDHELD_APP)/gl4es'
 	scp -q $(HANDHELD_GL4ES)/libGL.so.1 $(HANDHELD_GL4ES)/libOpenGL.so.0 $(HANDHELD):$(HANDHELD_APP)/gl4es/
 	scp -q target/$(HANDHELD_TARGET)/release/zitch $(SDL_SHIM) handheld/mux_launch.sh \
 		$(HANDHELD_LOVE)/love $(HANDHELD_LOVE)/love.LICENSE $(HANDHELD_LOVE)/luajit.LICENSE $(HANDHELD):$(HANDHELD_APP)/
-	scp -q $(HANDHELD_LOVE)/libs/* $(HANDHELD):$(HANDHELD_APP)/libs/
+	scp -q $(HANDHELD_LOVE)/libs/* $(HANDHELD_THEORA)/libtheoradec.so.1 $(HANDHELD):$(HANDHELD_APP)/libs/
 	scp -q $(HANDHELD_GLYPH) $(HANDHELD):$(HANDHELD_GLYPH_DIR)/zitch.png
 	scp -q $(HANDHELD_GLYPH_SVG) $(HANDHELD):$(HANDHELD_GLYPH_DIR)/zitch.svg
 
@@ -261,7 +295,7 @@ $(HANDHELD_BUTLER)/butler:
 
 # The files every package carries: the binary, the SDL shim, butler, LÖVE and gl4es.
 STAGE = target/handheld-stage
-handheld-stage: handheld $(HANDHELD_BUTLER)/butler $(HANDHELD_LOVE)/love $(HANDHELD_GL4ES)/libGL.so.1
+handheld-stage: handheld $(HANDHELD_BUTLER)/butler $(HANDHELD_LOVE)/love $(HANDHELD_THEORA)/libtheoradec.so.1 $(HANDHELD_GL4ES)/libGL.so.1
 	rm -rf $(STAGE)
 	mkdir -p $(STAGE)/libs $(STAGE)/gl4es $(STAGE)/licenses
 	cp $(HANDHELD_GL4ES)/libGL.so.1 $(HANDHELD_GL4ES)/libOpenGL.so.0 $(STAGE)/gl4es/
@@ -269,10 +303,10 @@ handheld-stage: handheld $(HANDHELD_BUTLER)/butler $(HANDHELD_LOVE)/love $(HANDH
 	cp target/$(HANDHELD_TARGET)/release/zitch $(SDL_SHIM) \
 		$(HANDHELD_BUTLER)/butler $(HANDHELD_BUTLER)/7z.so $(HANDHELD_BUTLER)/libc7zip.so \
 		$(HANDHELD_LOVE)/love $(STAGE)/
-	cp $(HANDHELD_LOVE)/libs/* $(STAGE)/libs/
+	cp $(HANDHELD_LOVE)/libs/* $(HANDHELD_THEORA)/libtheoradec.so.1 $(STAGE)/libs/
 	cp LICENSE $(STAGE)/licenses/zitch.LICENSE
 	cp handheld/licenses/butler.LICENSE $(STAGE)/licenses/
-	cp $(HANDHELD_LOVE)/love.LICENSE $(HANDHELD_LOVE)/luajit.LICENSE $(STAGE)/licenses/
+	cp $(HANDHELD_LOVE)/love.LICENSE $(HANDHELD_LOVE)/luajit.LICENSE $(HANDHELD_THEORA)/theora.LICENSE $(STAGE)/licenses/
 	cp assets/prompts/LICENSE-kenney.txt $(STAGE)/licenses/kenney.LICENSE
 	chmod +x $(STAGE)/zitch $(STAGE)/butler $(STAGE)/love
 

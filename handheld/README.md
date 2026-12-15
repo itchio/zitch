@@ -60,6 +60,9 @@ make run-sdl            # run the SDL host on the desktop before a device round 
 `make handheld-stage` gathers the files shared by every package and most
 deploys: the `zitch` binary, `libzitch-sdl.so`, `butler` (`7z.so`,
 `libc7zip.so`), LÖVE 11.5 (`love` + `libs/`), `gl4es/`, and bundled licenses.
+LÖVE links `libtheoradec.so.1`, which muOS Supernova dropped for libtheora
+1.2's `libtheoradec.so.2`, so the stage builds the decoder from libtheora
+1.1.1's source (pinned by SHA-256, BSD-3-Clause) into `libs/`.
 It downloads `butler` from broth's `linux-arm64-head` channel
 (`https://broth.itch.zone/butler`; the versioned `linux-arm64` channel lags
 master), or uses a cross-built `butler` already placed in
