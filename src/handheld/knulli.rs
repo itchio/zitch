@@ -335,6 +335,12 @@ impl Firmware for Knulli {
     fn game_home(&self) -> Option<PathBuf> {
         Some(PathBuf::from(HOME))
     }
+
+    /// The firmware's kill combo asks EmulationStation to end what it
+    /// launched, which is zitch and the game under it.
+    fn quit_combo(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]

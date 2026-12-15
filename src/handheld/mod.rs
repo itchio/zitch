@@ -116,6 +116,13 @@ pub trait Firmware: Sync {
     /// left idle, where the firmware leaves that to zitch.
     fn screens_lit(&self, _lit: bool) {}
 
+    /// Whether zitch ends a LÖVE or Linux game itself when the hotkey
+    /// button and Start are held: for a firmware whose own way out of a
+    /// game ends zitch with it.
+    fn quit_combo(&self) -> bool {
+        false
+    }
+
     /// Whether egui feathers shape edges. Worth turning off where every
     /// supported screen is dense enough that the half-pixel fade doesn't
     /// show, since it adds ~60% more vertices to tessellate and paint.

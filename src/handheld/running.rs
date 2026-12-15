@@ -165,6 +165,21 @@ pub fn game_ended() {
     }
 }
 
+/// Whether holding the quit combo ends what is running now: on a
+/// firmware that asks for it, a game zitch started itself. An emulator
+/// behind the firmware's launcher quits on the firmware's own combo, and
+/// the launcher is still tidying up when ours would land.
+pub fn ends_on_quit_combo() -> bool {
+    let running = *RUNNING.lock().unwrap_or_else(|p| p.into_inner());
+    matches!(
+        running,
+        Some(Running {
+            launcher: false,
+            ..
+        })
+    ) && firmware().is_some_and(|f| f.quit_combo())
+}
+
 /// Request a stop and report whether a process has already started.
 /// Before spawn the caller can cancel a pending lock request directly.
 pub fn stop() -> bool {

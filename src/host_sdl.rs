@@ -131,6 +131,10 @@ const POLL: Duration = Duration::from_millis(16);
 /// has to keep SDL's queue from filling. The backend's wake ends the wait
 /// when the game exits.
 const HIDDEN_POLL: Duration = Duration::from_secs(1);
+/// How long the quit combo is held before the game is ended, and how
+/// often the pads are read while it is.
+const QUIT_HOLD: Duration = Duration::from_millis(500);
+const QUIT_POLL: Duration = Duration::from_millis(100);
 
 /// Dark enough not to flash, and unlike any tile the interface draws.
 const SCRUB_COLOR: [f32; 4] = [0.02, 0.0, 0.03, 1.0];
@@ -339,6 +343,11 @@ pub fn run(
     let mut waking_finger = false;
     // Idle screens already show black.
     let mut blank = false;
+    // Where the firmware has no way out of a game that leaves zitch up:
+    // when the hotkey and Start went down together behind a game, and
+    // whether that hold has ended the game already.
+    let mut quit_held: Option<Instant> = None;
+    let mut quit_sent = false;
 
     'frames: loop {
         let deadline = [
@@ -351,6 +360,9 @@ pub fn run(
         .min();
         if let Some(deadline) = deadline {
             wait = wait.min(deadline.saturating_duration_since(Instant::now()));
+        }
+        if quit_held.is_some() {
+            wait = wait.min(QUIT_POLL);
         }
         let due = Instant::now() + wait.min(LONGEST_WAIT);
         let mut sdl_events: Vec<Event> = event_pump.poll_iter().collect();
@@ -415,6 +427,16 @@ pub fn run(
                 }
                 other => input.translate(other, to_points, egui::vec2(pw as f32, ph as f32) / ppp),
             }
+        }
+        if hidden && pads.quit_combo_held() && crate::handheld::ends_on_quit_combo() {
+            let since = *quit_held.get_or_insert_with(Instant::now);
+            if since.elapsed() >= QUIT_HOLD && !std::mem::replace(&mut quit_sent, true) {
+                log::info!("quit combo held; ending the game");
+                app.quit_handed_off();
+            }
+        } else {
+            quit_held = None;
+            quit_sent = false;
         }
         for direction in pads.repeat() {
             if !hidden {
@@ -990,6 +1012,13 @@ impl Pads {
     fn close(&mut self, id: u32) {
         self.open.retain(|pad| pad.instance_id() != id);
         log::info!("gamepad disconnected");
+    }
+
+    /// Whether a pad has the firmware's hotkey button and Start down.
+    fn quit_combo_held(&self) -> bool {
+        self.open
+            .iter()
+            .any(|pad| pad.button(Button::Guide) && pad.button(Button::Start))
     }
 
     fn press(&mut self, button: Button) -> Option<Action> {

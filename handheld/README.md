@@ -110,6 +110,8 @@ The trait hooks cover:
 - `game_started` / `game_ended`: per-firmware hooks when a game takes and
   returns the screen (e.g. muOS's foreground process file, BananaOS's second
   panel backlight).
+- `quit_combo`: ending a LÖVE or Linux game on a held hotkey + Start, where
+  the firmware's own way out of a game ends zitch too.
 - `hands_over_display`: releasing DRM master and restoring CRTCs around a
   launch on KMSDRM firmwares (`display.rs`).
 - `second_screen` / `screens_lit`: dual-screen support and idle backlight
@@ -701,7 +703,10 @@ make knulli-app                         # package target/zitch-knulli.zip, to un
   `/usr/share/emulationstation/es_systems.cfg`. PICO-8 carts go to the system
   `pico8` (Fake-08 unless the user installed the official one).
 - **Quitting a game:** RetroArch quits on the firmware's hotkey + Start and
-  comes back to zitch. LÖVE and Linux games quit through their own menus.
+  comes back to zitch. LÖVE and Linux games have no firmware combo that leaves
+  zitch up, so zitch reads the pad behind them and ends the game when hotkey +
+  Start is held for half a second (`Firmware::quit_combo`, `host_sdl.rs`); the
+  pad is read once a second there, so it takes up to a second and a half.
   Knulli's kill combo (R1 + L2 twice) asks EmulationStation to end what it
   launched, which is zitch and everything under it, so it returns to the menu.
 - **LÖVE:** Knulli ships no LÖVE; the bundled 11.5 finds its libraries on the

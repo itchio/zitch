@@ -662,6 +662,15 @@ impl App {
         Some((cave_id, title))
     }
 
+    /// Ends the game under the launch curtain or holding the screen.
+    /// QuitGame cancels a launch butler is still setting up as well.
+    pub fn quit_handed_off(&mut self) {
+        if let Some((cave_id, _)) = self.handed_off() {
+            let cave_id = cave_id.to_string();
+            self.backend.send(Command::QuitGame { cave_id });
+        }
+    }
+
     /// Brings the window to the front. Wayland compositors that refuse
     /// ignore the request.
     fn raise_window(&self) {
@@ -1356,12 +1365,9 @@ impl App {
             self.apply_in_prompt(action);
             return;
         }
-        if let Some((cave_id, _)) = self.handed_off() {
-            // QuitGame cancels a launch butler is still setting up as well.
+        if self.handed_off().is_some() {
             if matches!(action, Action::Back) {
-                self.backend.send(Command::QuitGame {
-                    cave_id: cave_id.to_string(),
-                });
+                self.quit_handed_off();
             }
             return;
         }
