@@ -11,7 +11,7 @@ baseline runs across every tested firmware.
 | [muOS](#muos) (Jacaranda, Andromeda, Supernova pre-release) | RG35XX H, RG40XX H, RG34XX SP | 2.38 / 2.28 (`mali`) | `.muxapp` (or PortMaster) | `handheld-deploy`, `handheld-shot` |
 | [spruceOS](#spruceos) | TrimUI Brick Pro | 2.38 / 2.30 (`mali`) | `zitch-spruce.zip` (`App/`) | `spruce-deploy`, `spruce-shot` |
 | [BananaOS](#bananaos) | RG DS Plus | 2.41 / 2.32 (`KMSDRM`, dual-screen) | `zitch-bananaos.zip` (Store app) | `bananaos-app`, `bananaos-deploy`, `bananaos-shot` |
-| [Knulli](#knulli) | RG35XX H | 2.40 / 2.32 (`mali`) | `zitch-knulli.zip` (`roms/ports`) | `knulli-app`, `knulli-deploy`, `knulli-shot` |
+| [Knulli](#knulli) | RG35XX H | 2.40 / 2.32 (`mali`) | `zitch.zip` ([PortMaster](#portmaster)) | `knulli-deploy`, `knulli-shot` |
 | [PortMaster](#portmaster) | muOS, Knulli | Host firmware's libc / SDL2 | `zitch.zip` | `handheld-port`, `handheld-port-install` |
 
 ---
@@ -72,11 +72,11 @@ master), or uses a cross-built `butler` already placed in
 ### CI and releases
 
 The `muos` job ("handheld packages") in `.github/workflows/build.yml` runs on
-an `ubuntu-22.04-arm` runner without a device sysroot and builds all three
-release archives: `handheld-muxapp`, `handheld-port`, and `spruce-app`. It
-checks the compiled binary with `objdump` and fails if it requires any symbol
-version newer than `GLIBC_2.38`. The firmware's `libSDL2` is still loaded at
-run time.
+an `ubuntu-22.04-arm` runner without a device sysroot and builds all four
+release archives: `handheld-muxapp`, `handheld-port`, `spruce-app`, and
+`bananaos-app`. It checks the compiled binary with `objdump` and fails if it
+requires any symbol version newer than `GLIBC_2.38`. The firmware's `libSDL2`
+is still loaded at run time.
 
 ---
 
@@ -655,15 +655,12 @@ though binaries execute from it).
 ```
 make knulli-deploy HANDHELD=root@<ip>   # copy stage into roms/ports/zitch and itch.io.sh beside it
 make knulli-shot   HANDHELD=root@<ip>   # deploy, launch from the menu, fetch /tmp/zitch-knulli.png
-make knulli-app                         # package target/zitch-knulli.zip, to unzip into roms/ports
 ```
 
-- **Installing:** Unzip `zitch-knulli.zip` into `/userdata/roms/ports` (the
-  `roms/ports` folder of the card or network share) and have EmulationStation
-  update its game lists; "itch.io" appears under Ports.
-- **Updating:** No in-app self-update. Unzip a newer `zitch-knulli.zip` over
-  the old one; config, database, and covers live under `/userdata/system`
-  and installed games under `/userdata/itch-games`, and are left alone.
+- **Releases:** Knulli users install the [PortMaster](#portmaster) package.
+  `knulli-deploy` is for development: it copies the app into Ports without
+  PortMaster, using the launch script and storage described below. A redeploy
+  leaves the config, database, covers and installed games alone.
 
 #### Menu integration and storage
 
@@ -770,9 +767,9 @@ make handheld-port-install HANDHELD=root@<muos-ip>   # install via harbourmaster
   that firmware.
 - On **Knulli**, PortMaster is installed from EmulationStation's Device
   Settings, under `/userdata/system/.local/share/PortMaster`. The port lands in
-  `roms/ports`, with the same script and folder names as the Knulli package, so
-  remove one before installing the other. `itch.io.sh` swaps the A/B and X/Y
-  pairs there as the Knulli package does.
+  `roms/ports`, with the same script and folder names as `knulli-deploy` uses,
+  so remove one before installing the other. `itch.io.sh` swaps the A/B and X/Y
+  pairs there as the development script does.
 - To launch the PortMaster install over SSH on muOS the way Explore does:
 
 ```
