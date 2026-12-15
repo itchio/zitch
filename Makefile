@@ -1,4 +1,4 @@
-.PHONY: cover-icons handheld-host build release run run-verbose run-handheld run-tv shot shots shots-baseline shots-check check fmt clean help sync-butler handheld handheld-sysroot handheld-deploy handheld-shot handheld-love handheld-glyph handheld-gl4es handheld-stage handheld-muxapp handheld-port handheld-port-install handheld-sdl-procs spruce-icon spruce-deploy spruce-shot spruce-app bananaos-app bananaos-deploy bananaos-shot run-sdl shim-check
+.PHONY: cover-icons handheld-host build release run run-verbose run-handheld run-tv shot shots shots-baseline shots-check check fmt clean help sync-butler handheld handheld-sysroot handheld-deploy handheld-shot handheld-love handheld-glyph handheld-gl4es handheld-stage handheld-muxapp handheld-port handheld-port-install handheld-sdl-procs spruce-icon spruce-deploy spruce-shot spruce-app bananaos-app bananaos-deploy bananaos-shot knulli-deploy knulli-shot run-sdl shim-check
 
 # Extra flags for the app, e.g. make run ARGS="--api-key-file ~/.itch-key"
 ARGS ?=
@@ -40,6 +40,8 @@ help:
 	@echo "make spruce-deploy    copy it into the spruceOS App folder over ssh (HANDHELD=<host>)"
 	@echo "make spruce-shot      run it on a spruceOS device from its menu and fetch a screenshot"
 	@echo "make spruce-app       package it as target/zitch-spruce.zip, a spruceOS app folder"
+	@echo "make knulli-deploy    copy it into Knulli's Ports folder over ssh (HANDHELD=root@<ip>)"
+	@echo "make knulli-shot      run it on a Knulli device from its menu and fetch a screenshot"
 	@echo "make bananaos-app     package target/zitch-bananaos.zip for BananaOS's Store"
 	@echo "make bananaos-deploy  install it on a BananaOS device through its Store over ssh (HANDHELD=root@<ip>)"
 	@echo "make bananaos-shot    run it on a BananaOS device from its menu and fetch a screenshot"
@@ -384,6 +386,33 @@ spruce-app: handheld-stage $(SPRUCE_ICON)
 	chmod +x target/spruce-app/zitch/launch.sh
 	cd target/spruce-app && zip -rq ../zitch-spruce.zip zitch
 	@ls -lh $(SPRUCE_ZIP) | awk '{print "$(SPRUCE_ZIP): " $$5}'
+
+# --- Knulli ------------------------------------------------------------------
+# The same binary: Knulli's glibc (2.40) and SDL2 (2.32) are newer than the
+# muOS sysroot's. zitch is a Ports entry: a script in roms/ports that
+# EmulationStation lists, with the app folder beside it.
+KNULLI_PORTS = /userdata/roms/ports
+KNULLI_APP = $(KNULLI_PORTS)/zitch
+KNULLI_SCRIPT = $(KNULLI_PORTS)/itch.io.sh
+KNULLI_DIR = handheld/knulli
+# EmulationStation's local web API, which reads the Ports folder again.
+KNULLI_ES = curl -sf -m 10 http://localhost:1234
+
+knulli-deploy: handheld-host handheld-stage
+	ssh $(HANDHELD) 'mkdir -p $(KNULLI_APP)'
+	scp -q -r $(STAGE)/* $(HANDHELD):$(KNULLI_APP)/
+	scp -q $(KNULLI_DIR)/itch.io.sh $(HANDHELD):$(KNULLI_SCRIPT)
+	ssh $(HANDHELD) '$(KNULLI_ES)/reloadgames >/dev/null || echo "EmulationStation did not reload; restart it to list itch.io"'
+
+# Launch it the way a menu pick does, through EmulationStation's web API;
+# fetch the screenshot to /tmp/zitch-knulli.png. A launch that arrives
+# while the reload above is still going is accepted and dropped, so ask
+# until zitch is up.
+KNULLI_LAUNCH = t=0; until pidof zitch >/dev/null; do [ $$t -lt 5 ] || { echo "EmulationStation did not launch it"; exit 1; }; $(KNULLI_ES)/launch -X POST -d $(KNULLI_SCRIPT) >/dev/null; sleep 3; t=$$((t+1)); done
+knulli-shot: knulli-deploy
+	echo "--screenshot /tmp/zitch.png $(ARGS)" | ssh $(HANDHELD) '$(call SHOT_RUN,$(KNULLI_LAUNCH),$(KNULLI_APP))'
+	scp -q $(HANDHELD):/tmp/zitch.png /tmp/zitch-knulli.png
+	@echo /tmp/zitch-knulli.png
 
 # --- BananaOS ----------------------------------------------------------------
 # The same binary: BananaOS's glibc (2.41) and SDL2 (2.32) are newer than
