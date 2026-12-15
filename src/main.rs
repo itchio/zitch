@@ -108,8 +108,8 @@ struct Cli {
     #[arg(long, env = "ZITCH_MINIMIZE_WHILE_PLAYING")]
     minimize_while_playing: bool,
 
-    /// Leave out the update check. For a package another tool updates,
-    /// such as a PortMaster port.
+    /// Only say when there is a newer zitch, without offering to download
+    /// it. For a package another tool updates, such as a PortMaster port.
     #[arg(long)]
     no_self_update: bool,
 

@@ -51,7 +51,7 @@ chmod +x zitch.aarch64 butler love 2>/dev/null
 
 pm_platform_helper "$GAMEDIR/zitch.aarch64"
 
-# PortMaster updates the port, so zitch's own update check stays out.
+# PortMaster updates the port, so zitch checks for a release but doesn't download it.
 # shellcheck disable=SC2086
 ./zitch.aarch64 --fullscreen --low-spec --no-self-update --butler "$GAMEDIR/butler" $ARGS
 

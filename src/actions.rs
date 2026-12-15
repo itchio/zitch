@@ -237,7 +237,7 @@ pub enum Action {
     RefreshLibrary,
     /// Forget the signed-in profile and show the sign-in page.
     ChangeUser,
-    /// Open the dialog for updating zitch itself, checking for a release.
+    /// Open the dialog that checks for a newer zitch.
     SelfUpdate,
     Uninstall {
         cave_id: String,

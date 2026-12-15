@@ -1,5 +1,5 @@
-//! Updating zitch itself on muOS: find a newer GitHub release and put its
-//! .muxapp where the Archive Manager looks. Installing is left to the user.
+//! Checks GitHub for a newer zitch release. On muOS it can also download the
+//! .muxapp to where the Archive Manager looks; installing is left to the user.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 const LATEST_URL: &str = "https://api.github.com/repos/itchio/zitch/releases/latest";
 const ASSET_SUFFIX: &str = "-muos.muxapp";
 const SUMS_NAME: &str = "SHA256SUMS";
-/// Downloads go here instead, which also turns updating on off-device.
+/// Downloads go here instead, which also turns downloading on off-device.
 const DIR_OVERRIDE: &str = "ZITCH_SELF_UPDATE_DIR";
 
 /// Where downloads go: the override, else the firmware's archive folder.
@@ -23,6 +23,12 @@ fn archive_dir() -> Option<PathBuf> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Release {
     pub version: String,
+    /// The file to download, where zitch can download one.
+    pub package: Option<Package>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Package {
     pub file_name: String,
     url: String,
     pub size: u64,
@@ -33,40 +39,54 @@ pub struct Release {
 pub enum State {
     Idle,
     Checking,
-    UpToDate,
+    UpToDate {
+        latest: String,
+    },
     Failed(String),
     Available(Release),
-    Downloading { release: Release, done: u64 },
-    Ready(Release),
+    Downloading {
+        version: String,
+        package: Package,
+        done: u64,
+    },
+    Ready {
+        version: String,
+        package: Package,
+    },
+}
+
+/// What a check found.
+#[derive(Debug, Clone, PartialEq)]
+enum Found {
+    Newer(Release),
+    Current { latest: String },
 }
 
 enum Msg {
-    Checked(Result<Option<Release>, String>),
+    Checked(Result<Found, String>),
     Progress(u64),
     Downloaded(Result<(), String>),
 }
 
 pub struct SelfUpdate {
     state: State,
+    /// Off for a package another tool updates.
+    downloads: bool,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     ctx: egui::Context,
 }
 
 impl SelfUpdate {
-    pub fn new(ctx: &egui::Context) -> Self {
+    pub fn new(ctx: &egui::Context, downloads: bool) -> Self {
         let (tx, rx) = channel();
         Self {
             state: State::Idle,
+            downloads: downloads && archive_dir().is_some(),
             tx,
             rx,
             ctx: ctx.clone(),
         }
-    }
-
-    /// Only a firmware with an archive folder to download into.
-    pub fn supported() -> bool {
-        archive_dir().is_some()
     }
 
     pub fn state(&self) -> &State {
@@ -74,30 +94,43 @@ impl SelfUpdate {
     }
 
     pub fn dismiss(&mut self) {
-        if matches!(self.state, State::UpToDate | State::Failed(_)) {
+        if matches!(
+            self.state,
+            State::UpToDate { .. }
+                | State::Failed(_)
+                | State::Available(Release { package: None, .. })
+        ) {
             self.state = State::Idle;
         }
     }
 
     pub fn check(&mut self) {
-        if !matches!(self.state, State::Idle | State::UpToDate | State::Failed(_)) {
+        if !matches!(
+            self.state,
+            State::Idle | State::UpToDate { .. } | State::Failed(_)
+        ) {
             return;
         }
         self.state = State::Checking;
-        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        let (tx, ctx, downloads) = (self.tx.clone(), self.ctx.clone(), self.downloads);
         std::thread::spawn(move || {
-            let _ = tx.send(Msg::Checked(check(&current_version())));
+            let _ = tx.send(Msg::Checked(check(&current_version(), downloads)));
             ctx.request_repaint();
         });
     }
 
     pub fn download(&mut self) {
-        let State::Available(release) = &self.state else {
+        let State::Available(Release {
+            version,
+            package: Some(package),
+        }) = &self.state
+        else {
             return;
         };
-        let release = release.clone();
+        let (version, package) = (version.clone(), package.clone());
         self.state = State::Downloading {
-            release: release.clone(),
+            version,
+            package: package.clone(),
             done: 0,
         };
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
@@ -105,7 +138,7 @@ impl SelfUpdate {
             let Some(dir) = archive_dir() else {
                 return;
             };
-            let result = download(&release, &dir, |done| {
+            let result = download(&package, &dir, |done| {
                 let _ = tx.send(Msg::Progress(done));
                 ctx.request_repaint();
             });
@@ -119,18 +152,36 @@ impl SelfUpdate {
         let mut finished = false;
         while let Ok(msg) = self.rx.try_recv() {
             match (msg, std::mem::replace(&mut self.state, State::Idle)) {
-                (Msg::Checked(Ok(Some(release))), _) => self.state = State::Available(release),
-                (Msg::Checked(Ok(None)), _) => self.state = State::UpToDate,
+                (Msg::Checked(Ok(Found::Newer(release))), _) => {
+                    self.state = State::Available(release);
+                }
+                (Msg::Checked(Ok(Found::Current { latest })), _) => {
+                    self.state = State::UpToDate { latest };
+                }
                 (Msg::Checked(Err(error)), _) => {
                     log::warn!("zitch update check failed: {error}");
                     self.state = State::Failed(format!("Couldn't check for an update: {error}"));
                 }
-                (Msg::Progress(done), State::Downloading { release, .. }) => {
-                    self.state = State::Downloading { release, done };
+                (
+                    Msg::Progress(done),
+                    State::Downloading {
+                        version, package, ..
+                    },
+                ) => {
+                    self.state = State::Downloading {
+                        version,
+                        package,
+                        done,
+                    };
                 }
-                (Msg::Downloaded(Ok(())), State::Downloading { release, .. }) => {
+                (
+                    Msg::Downloaded(Ok(())),
+                    State::Downloading {
+                        version, package, ..
+                    },
+                ) => {
                     finished = true;
-                    self.state = State::Ready(release);
+                    self.state = State::Ready { version, package };
                 }
                 (Msg::Downloaded(Err(error)), State::Downloading { .. }) => {
                     log::warn!("zitch update download failed: {error}");
@@ -145,7 +196,7 @@ impl SelfUpdate {
 
 /// ZITCH_SELF_UPDATE_VERSION stands in for the running version, to test
 /// against a real release.
-fn current_version() -> String {
+pub fn current_version() -> String {
     std::env::var("ZITCH_SELF_UPDATE_VERSION").unwrap_or_else(|_| env!("ZITCH_VERSION").to_string())
 }
 
@@ -156,15 +207,15 @@ fn get(url: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
         .map_err(|e| e.to_string())
 }
 
-fn check(current: &str) -> Result<Option<Release>, String> {
+fn check(current: &str, downloads: bool) -> Result<Found, String> {
     let body = get(LATEST_URL)?
         .body_mut()
         .read_to_string()
         .map_err(|e| e.to_string())?;
-    newer_release(&body, current)
+    newer_release(&body, current, downloads)
 }
 
-fn newer_release(json: &str, current: &str) -> Result<Option<Release>, String> {
+fn newer_release(json: &str, current: &str, downloads: bool) -> Result<Found, String> {
     #[derive(serde::Deserialize)]
     struct Asset {
         name: String,
@@ -181,37 +232,61 @@ fn newer_release(json: &str, current: &str) -> Result<Option<Release>, String> {
     let Some(found) = parse_version(version) else {
         return Err(format!("unexpected release tag {}", latest.tag_name));
     };
-    // A development build has no place in the order, so it is offered
-    // the latest release.
-    if parse_version(current).is_some_and(|running| running >= found) {
-        return Ok(None);
+    // A build known only by its commit has no place in the order, so the
+    // latest release counts as newer. The release exists before CI has
+    // uploaded its files.
+    if running_version(current).is_some_and(|running| running >= found) || latest.assets.is_empty()
+    {
+        return Ok(Found::Current {
+            latest: version.to_string(),
+        });
     }
-    // The release exists before CI has uploaded its files.
-    let Some(asset) = latest
+    let asset = latest
         .assets
         .iter()
-        .find(|a| a.name.ends_with(ASSET_SUFFIX))
-    else {
-        return Ok(None);
+        .find(|a| downloads && a.name.ends_with(ASSET_SUFFIX));
+    let Some(asset) = asset else {
+        return Ok(Found::Newer(Release {
+            version: version.to_string(),
+            package: None,
+        }));
     };
     // The name becomes a path in the archive folder.
     if asset.name.contains(['/', '\\']) {
         return Err(format!("unexpected file name {}", asset.name));
     }
-    Ok(Some(Release {
+    Ok(Found::Newer(Release {
         version: version.to_string(),
-        file_name: asset.name.clone(),
-        url: asset.browser_download_url.clone(),
-        size: asset.size,
-        sums_url: latest
-            .assets
-            .iter()
-            .find(|a| a.name == SUMS_NAME)
-            .map(|a| a.browser_download_url.clone()),
+        package: Some(Package {
+            file_name: asset.name.clone(),
+            url: asset.browser_download_url.clone(),
+            size: asset.size,
+            sums_url: latest
+                .assets
+                .iter()
+                .find(|a| a.name == SUMS_NAME)
+                .map(|a| a.browser_download_url.clone()),
+        }),
     }))
 }
 
-/// A plain `x.y.z`; anything else is a development build.
+/// The release a build is, or was made after: `git describe` gives
+/// `x.y.z-<commits>-g<hash>`, and `-dirty` with uncommitted changes.
+fn running_version(text: &str) -> Option<(u64, u64, u64)> {
+    let text = text.strip_suffix("-dirty").unwrap_or(text);
+    let release = match text.split_once('-') {
+        Some((release, rest)) => {
+            let (commits, hash) = rest.split_once('-')?;
+            commits.parse::<u64>().ok()?;
+            hash.strip_prefix('g')?;
+            release
+        }
+        None => text,
+    };
+    parse_version(release)
+}
+
+/// A plain `x.y.z`.
 fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
     let mut parts = text.split('.').map(|part| part.parse().ok());
     let version = (parts.next()??, parts.next()??, parts.next()??);
@@ -225,15 +300,15 @@ fn listed_sum<'a>(sums: &'a str, file_name: &str) -> Option<&'a str> {
     })
 }
 
-fn download(release: &Release, dir: &Path, progress: impl Fn(u64)) -> Result<(), String> {
-    let expected = match &release.sums_url {
+fn download(package: &Package, dir: &Path, progress: impl Fn(u64)) -> Result<(), String> {
+    let expected = match &package.sums_url {
         Some(url) => {
             let sums = get(url)?
                 .body_mut()
                 .read_to_string()
                 .map_err(|e| e.to_string())?;
             Some(
-                listed_sum(&sums, &release.file_name)
+                listed_sum(&sums, &package.file_name)
                     .ok_or("the release has no checksum for it")?
                     .to_ascii_lowercase(),
             )
@@ -242,11 +317,11 @@ fn download(release: &Release, dir: &Path, progress: impl Fn(u64)) -> Result<(),
     };
 
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let target = dir.join(&release.file_name);
+    let target = dir.join(&package.file_name);
     // The Archive Manager lists .muxapp files, so a partial one is kept
     // under another name.
-    let partial: PathBuf = dir.join(format!("{}.part", release.file_name));
-    let result = fetch(release, &partial, expected.as_deref(), progress)
+    let partial: PathBuf = dir.join(format!("{}.part", package.file_name));
+    let result = fetch(package, &partial, expected.as_deref(), progress)
         .and_then(|()| std::fs::rename(&partial, &target).map_err(|e| e.to_string()));
     if result.is_err() {
         let _ = std::fs::remove_file(&partial);
@@ -255,12 +330,12 @@ fn download(release: &Release, dir: &Path, progress: impl Fn(u64)) -> Result<(),
 }
 
 fn fetch(
-    release: &Release,
+    package: &Package,
     partial: &Path,
     expected: Option<&str>,
     progress: impl Fn(u64),
 ) -> Result<(), String> {
-    let mut reader = get(&release.url)?.into_body().into_reader();
+    let mut reader = get(&package.url)?.into_body().into_reader();
     let mut file = std::fs::File::create(partial).map_err(|e| e.to_string())?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 64 * 1024];
@@ -274,15 +349,15 @@ fn fetch(
             .map_err(|e| e.to_string())?;
         hasher.update(&buffer[..count]);
         done += count as u64;
-        let percent = (done * 100 / release.size.max(1)).min(100) as u8;
+        let percent = (done * 100 / package.size.max(1)).min(100) as u8;
         if percent != last {
             last = percent;
             progress(done);
         }
     }
     file.sync_all().map_err(|e| e.to_string())?;
-    if done != release.size {
-        return Err(format!("got {done} of {} bytes", release.size));
+    if done != package.size {
+        return Err(format!("got {done} of {} bytes", package.size));
     }
     let sum: String = hasher
         .finalize()
@@ -323,33 +398,55 @@ mod tests {
         assert_eq!(parse_version("0.1.0.1"), None);
     }
 
+    fn newer(json: &str, current: &str, downloads: bool) -> Option<Release> {
+        match newer_release(json, current, downloads).unwrap() {
+            Found::Newer(release) => Some(release),
+            Found::Current { .. } => None,
+        }
+    }
+
     #[test]
     fn offers_newer_only() {
         let json = latest("v0.2.0", &["zitch-0.2.0-muos.muxapp", "SHA256SUMS"]);
-        let release = newer_release(&json, "0.1.0").unwrap().unwrap();
+        let release = newer(&json, "0.1.0", true).unwrap();
         assert_eq!(release.version, "0.2.0");
-        assert_eq!(release.file_name, "zitch-0.2.0-muos.muxapp");
-        assert!(release.sums_url.is_some());
-        assert_eq!(newer_release(&json, "0.2.0").unwrap(), None);
-        assert_eq!(newer_release(&json, "0.3.0").unwrap(), None);
+        let package = release.package.unwrap();
+        assert_eq!(package.file_name, "zitch-0.2.0-muos.muxapp");
+        assert!(package.sums_url.is_some());
+        assert_eq!(newer(&json, "0.2.0", true), None);
+        assert_eq!(newer(&json, "0.3.0", true), None);
     }
 
     #[test]
-    fn development_build_is_offered_latest() {
+    fn development_builds() {
         let json = latest("v0.2.0", &["zitch-0.2.0-muos.muxapp"]);
-        assert!(newer_release(&json, "abc1234").unwrap().is_some());
+        assert!(newer(&json, "0.1.0-3-gabc1234", false).is_some());
+        assert!(newer(&json, "0.2.0-3-gabc1234", false).is_none());
+        assert!(newer(&json, "0.2.0-3-gabc1234-dirty", false).is_none());
+        assert!(newer(&json, "0.2.0-dirty", false).is_none());
+        assert!(newer(&json, "0.2.0-rc1", false).is_some());
+        assert!(newer(&json, "abc1234", false).is_some());
     }
 
     #[test]
-    fn release_without_muxapp_is_not_offered() {
+    fn newer_without_a_download() {
+        let json = latest("v0.2.0", &["zitch-0.2.0-muos.muxapp"]);
+        let release = newer(&json, "0.1.0", false).unwrap();
+        assert_eq!(release.version, "0.2.0");
+        assert_eq!(release.package, None);
         let json = latest("v0.2.0", &["zitch-0.2.0-linux-x64.tar.gz"]);
-        assert_eq!(newer_release(&json, "0.1.0").unwrap(), None);
+        assert_eq!(newer(&json, "0.1.0", true).unwrap().package, None);
+    }
+
+    #[test]
+    fn release_without_files_is_not_out_yet() {
+        assert_eq!(newer(&latest("v0.2.0", &[]), "0.1.0", false), None);
     }
 
     #[test]
     fn rejects_path_in_file_name() {
         let json = latest("v0.2.0", &["../zitch-0.2.0-muos.muxapp"]);
-        assert!(newer_release(&json, "0.1.0").is_err());
+        assert!(newer_release(&json, "0.1.0", true).is_err());
     }
 
     #[test]

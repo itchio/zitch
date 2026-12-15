@@ -35,7 +35,8 @@ pub struct Options {
     pub emulate: Option<(f32, f32)>,
     pub low_spec: Option<bool>,
     pub minimize_while_playing: bool,
-    /// Off for a package another tool updates.
+    /// Whether zitch may download its own updates. Off for a package
+    /// another tool updates.
     pub self_update: bool,
     /// Nothing of zitch is reachable from Play until the game exits, for
     /// a device that runs one program at a time.
@@ -207,7 +208,7 @@ pub struct App {
     handheld: bool,
     /// An update check the user asked for is still running.
     checking_updates: bool,
-    self_update: Option<SelfUpdate>,
+    self_update: SelfUpdate,
     battery: Battery,
     /// When a check the user asked for last came back with nothing; the
     /// button says so for a moment.
@@ -454,7 +455,7 @@ impl App {
             low_spec,
             handheld: false,
             checking_updates: false,
-            self_update: (self_update && SelfUpdate::supported()).then(|| SelfUpdate::new(ctx)),
+            self_update: SelfUpdate::new(ctx, self_update),
             battery: Battery::new(),
             up_to_date_at: None,
             refreshing: false,
@@ -3225,10 +3226,7 @@ impl App {
     /// The drawer's row: open the dialog, checking unless there is
     /// already something to show.
     fn open_self_update(&mut self) {
-        let Some(update) = self.self_update.as_mut() else {
-            return;
-        };
-        update.check();
+        self.self_update.check();
         self.menu = None;
         if let Some(prompt) = self.self_update_prompt(0)
             && let Some(open) = self.prompt.replace(prompt)
@@ -3239,57 +3237,71 @@ impl App {
 
     fn self_update_prompt(&self, focus: usize) -> Option<Prompt> {
         use self_update::State;
-        let running = env!("ZITCH_VERSION");
-        let progress = match self.self_update.as_ref()?.state() {
-            State::Downloading { release, done } => {
-                let fraction = *done as f32 / release.size.max(1) as f32;
+        let running = self_update::current_version();
+        let progress = match self.self_update.state() {
+            State::Downloading { package, done, .. } => {
+                let fraction = *done as f32 / package.size.max(1) as f32;
                 let line = format!(
                     "{:.0}%, {} of {}",
                     fraction * 100.0,
                     human_size(*done as i64),
-                    human_size(release.size as i64)
+                    human_size(package.size as i64)
                 );
                 Some((line, fraction))
             }
             _ => None,
         };
-        let (title, body, choices): (String, String, Vec<&str>) =
-            match self.self_update.as_ref()?.state() {
-                State::Idle => return None,
-                State::Checking => (
-                    "Checking for a zitch update…".into(),
-                    format!("You have zitch {running}."),
-                    vec!["Close"],
-                ),
-                State::UpToDate => (
-                    "zitch is up to date".into(),
-                    format!("You have zitch {running}, the latest release."),
-                    vec!["Close"],
-                ),
-                State::Failed(message) => ("zitch update".into(), message.clone(), vec!["Close"]),
-                State::Available(release) => (
-                    format!("zitch {} is available", release.version),
-                    format!(
-                        "You have zitch {running}. The download ({}) goes into Archive \
+        let (title, body, choices): (String, String, Vec<&str>) = match self.self_update.state() {
+            State::Idle => return None,
+            State::Checking => (
+                "Checking for a zitch update…".into(),
+                format!("You have zitch {running}."),
+                vec!["Close"],
+            ),
+            State::UpToDate { latest } => (
+                "zitch is up to date".into(),
+                if *latest == running {
+                    format!("You have zitch {running}, the latest release.")
+                } else {
+                    format!("You have zitch {running}. The latest release is {latest}.")
+                },
+                vec!["Close"],
+            ),
+            State::Failed(message) => ("zitch update".into(), message.clone(), vec!["Close"]),
+            State::Available(self_update::Release {
+                version,
+                package: None,
+            }) => (
+                format!("zitch {version} is available"),
+                format!("You have zitch {running}."),
+                vec!["Close"],
+            ),
+            State::Available(self_update::Release {
+                version,
+                package: Some(package),
+            }) => (
+                format!("zitch {version} is available"),
+                format!(
+                    "You have zitch {running}. The download ({}) goes into Archive \
                          Manager for you to manually install after quitting zitch.",
-                        human_size(release.size as i64)
-                    ),
-                    vec!["Download", "Not now"],
+                    human_size(package.size as i64)
                 ),
-                State::Downloading { release, .. } => (
-                    format!("Downloading zitch {}", release.version),
-                    "It carries on if you close this.".into(),
-                    vec!["Close"],
+                vec!["Download", "Not now"],
+            ),
+            State::Downloading { version, .. } => (
+                format!("Downloading zitch {version}"),
+                "It carries on if you close this.".into(),
+                vec!["Close"],
+            ),
+            State::Ready { version, package } => (
+                format!("zitch {version} is ready to install"),
+                format!(
+                    "Quit zitch, open Applications > Archive Manager, and pick {}.",
+                    package.file_name
                 ),
-                State::Ready(release) => (
-                    format!("zitch {} is ready to install", release.version),
-                    format!(
-                        "Quit zitch, open Applications > Archive Manager, and pick {}.",
-                        release.file_name
-                    ),
-                    vec!["Quit now", "Later"],
-                ),
-            };
+                vec!["Quit now", "Later"],
+            ),
+        };
         Some(Prompt {
             id: 0,
             origin: PromptOrigin::SelfUpdate,
@@ -3305,27 +3317,27 @@ impl App {
     }
 
     fn answer_self_update(&mut self, choice: Option<usize>) {
-        use self_update::State;
-        let Some(update) = self.self_update.as_mut() else {
-            return;
-        };
+        use self_update::{Release, State};
+        let update = &mut self.self_update;
         match (update.state(), choice) {
             // The dialog stays up to show the download.
-            (State::Available(_), Some(0)) => {
+            (
+                State::Available(Release {
+                    package: Some(_), ..
+                }),
+                Some(0),
+            ) => {
                 update.download();
                 return;
             }
-            (State::Ready(_), Some(0)) => self.quitting = Some(Self::QUIT_FRAMES),
+            (State::Ready { .. }, Some(0)) => self.quitting = Some(Self::QUIT_FRAMES),
             _ => update.dismiss(),
         }
         self.close_prompt();
     }
 
     fn poll_self_update(&mut self) {
-        let Some(update) = self.self_update.as_mut() else {
-            return;
-        };
-        let finished = update.poll();
+        let finished = self.self_update.poll();
         let open = self
             .prompt
             .as_ref()
@@ -3403,15 +3415,15 @@ impl App {
                 disabled: offline,
             });
         }
-        if let Some(update) = &self.self_update {
-            let downloading = matches!(update.state(), self_update::State::Downloading { .. });
-            items.push(ui::MenuItem {
-                label: "Check for zitch update".into(),
-                action: Action::SelfUpdate,
-                busy: downloading,
-                disabled: offline,
-            });
-        }
+        items.push(ui::MenuItem {
+            label: "Check for zitch update".into(),
+            action: Action::SelfUpdate,
+            busy: matches!(
+                self.self_update.state(),
+                self_update::State::Downloading { .. }
+            ),
+            disabled: offline,
+        });
         items.push(ui::MenuItem {
             label: "Settings".into(),
             action: Action::Open(Page::Settings { row: 0 }),

@@ -116,8 +116,9 @@ The trait hooks cover:
   launch on KMSDRM firmwares (`display.rs`).
 - `second_screen` / `screens_lit`: dual-screen support and idle backlight
   blanking.
-- `update_archive_dir`: where in-app self-update writes a downloaded release
-  package, if the firmware supports one.
+- `update_archive_dir`: where a downloaded zitch release goes, on a firmware
+  that can install it from there. "Check for zitch update" works everywhere;
+  only these firmwares get a download button.
 
 ---
 
@@ -354,10 +355,11 @@ Scan the QR code on first run, or pass
 butler saves the profile in its database after that; delete the key file from
 the device once signed in.
 
-### Testing self-update off-device
+### Testing the update check off-device
 
 ```
-ZITCH_SELF_UPDATE_DIR=/tmp/archive ZITCH_SELF_UPDATE_VERSION=0.0.1 make run
+ZITCH_SELF_UPDATE_VERSION=0.0.1 make run
+ZITCH_SELF_UPDATE_DIR=/tmp/archive ZITCH_SELF_UPDATE_VERSION=0.0.1 make run   # with the download
 ```
 
 ---
@@ -476,7 +478,7 @@ make spruce-icon                     # render the 70x70 gold app icon
 
 - `HANDHELD` is an SSH host; spruce's dropbear logs in as `root` (or via a
   configured host alias).
-- **Updating:** No in-app self-update. Unzip a newer `zitch-spruce.zip` over
+- **Updating:** Unzip a newer `zitch-spruce.zip` over
   `/mnt/SDCARD/App/zitch/`; config, database, covers, and installed games live
   in `Saves/zitch` and are left alone.
 
@@ -750,8 +752,8 @@ make handheld-port-install HANDHELD=root@<muos-ip>   # install via harbourmaster
   the next time PortMaster opens. On muOS the folder lands in
   `/mnt/mmc/ports/zitch` and the script in `/mnt/mmc/ROMS/Ports` (listed under
   Explore > Ports).
-- **Updating:** Launched with `--no-self-update`; PortMaster manages updates
-  instead of zitch's in-app updater. Install a newer port zip through
+- **Updating:** Launched with `--no-self-update`, so zitch says when there is
+  a newer release but never downloads it. Install a newer port zip through
   PortMaster using the same steps as initial installation.
 
 #### Storage and behavior across firmwares
