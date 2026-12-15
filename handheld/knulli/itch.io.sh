@@ -16,8 +16,8 @@ XDG_CONFIG_HOME="$HOME/.config"
 XDG_CACHE_HOME="$HOME/.cache"
 export HOME XDG_CONFIG_HOME XDG_CACHE_HOME
 
-# Games install to a folder the file manager and the network share show.
-# Not under roms/ports: the menu would list a game's own .sh files.
+# Games install to a folder the file manager and the network share show,
+# outside the app folder so they stay when it is deleted.
 export ZITCH_INSTALL_DIR="/userdata/itch-games"
 
 # Add the picture and description to the menu entry, on the first run only

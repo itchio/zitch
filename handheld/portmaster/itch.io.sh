@@ -35,6 +35,14 @@ mkdir -p "$HOME"
 
 export SDL_GAMECONTROLLERCONFIG="${sdl_controllerconfig:-$FIRMWARE_PAD}"
 
+# Knulli's map names buttons by position, so its A is the one labelled B.
+# Swap A/B and X/Y to match the labels, as the prompts do.
+if [ "$CFW_NAME" = "knulli" ]; then
+  SDL_GAMECONTROLLERCONFIG=$(printf %s "$FIRMWARE_PAD" | sed \
+    -e 's/,a:/,@:/; s/,b:/,a:/; s/,@:/,b:/' \
+    -e 's/,x:/,@:/; s/,y:/,x:/; s/,@:/,y:/')
+fi
+
 # Extra flags for development, e.g. a screenshot script; one line, no quotes.
 ARGS=""
 [ -f "$GAMEDIR/args" ] && ARGS=$(cat "$GAMEDIR/args")

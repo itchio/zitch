@@ -12,7 +12,7 @@ baseline runs across every tested firmware.
 | [spruceOS](#spruceos) | TrimUI Brick Pro | 2.38 / 2.30 (`mali`) | `zitch-spruce.zip` (`App/`) | `spruce-deploy`, `spruce-shot` |
 | [BananaOS](#bananaos) | RG DS Plus | 2.41 / 2.32 (`KMSDRM`, dual-screen) | `zitch-bananaos.zip` (Store app) | `bananaos-app`, `bananaos-deploy`, `bananaos-shot` |
 | [Knulli](#knulli) | RG35XX H | 2.40 / 2.32 (`mali`) | `zitch-knulli.zip` (`roms/ports`) | `knulli-app`, `knulli-deploy`, `knulli-shot` |
-| [PortMaster](#portmaster) | muOS | Host firmware's libc / SDL2 | `zitch.zip` | `handheld-port`, `handheld-port-install` |
+| [PortMaster](#portmaster) | muOS, Knulli | Host firmware's libc / SDL2 | `zitch.zip` | `handheld-port`, `handheld-port-install` |
 
 ---
 
@@ -680,8 +680,8 @@ make knulli-app                         # package target/zitch-knulli.zip, to un
   `/userdata/system/.config/zitch`, the cover cache under
   `/userdata/system/.cache`, and logs to `zitch.log` in the app folder.
 - Games install to `/userdata/itch-games` (`ZITCH_INSTALL_DIR`), which the
-  file manager and the network share show. It is not under `roms/ports`,
-  where the menu would list a game's own `.sh` files.
+  file manager and the network share show, and which stays when the app folder
+  is deleted.
 - `emulatorlauncher` sets `SDL_GAMECONTROLLERCONFIG` for a port, naming
   buttons by position, so on Nintendo-labelled boards SDL's A is the button
   labelled B. `itch.io.sh` swaps the A/B and X/Y pairs so the map names
@@ -764,10 +764,15 @@ make handheld-port-install HANDHELD=root@<muos-ip>   # install via harbourmaster
   Logs go to `log.txt` in the port folder. Extra flags are read from `args`
   like the other launch scripts.
 - On **muOS**, `muos::detect()` succeeds so ROMs, fantasy console carts, LÖVE,
-  and Linux builds all work, and likewise `knulli::detect()` on Knulli (not
-  tested as a PortMaster install). On other firmwares where PortMaster runs
-  (ROCKNIX, ArkOS, NextUI), zitch is a library and installer only; launching
-  games requires a `Firmware` module for that firmware.
+  and Linux builds all work, and likewise `knulli::detect()` on Knulli. On
+  other firmwares where PortMaster runs (ROCKNIX, ArkOS, NextUI), zitch is a
+  library and installer only; launching games requires a `Firmware` module for
+  that firmware.
+- On **Knulli**, PortMaster is installed from EmulationStation's Device
+  Settings, under `/userdata/system/.local/share/PortMaster`. The port lands in
+  `roms/ports`, with the same script and folder names as the Knulli package, so
+  remove one before installing the other. `itch.io.sh` swaps the A/B and X/Y
+  pairs there as the Knulli package does.
 - To launch the PortMaster install over SSH on muOS the way Explore does:
 
 ```
