@@ -422,6 +422,9 @@ make handheld-glyph                       # render handheld/glyph.svg as Jacaran
   `/run/muos/storage/info/manifest`), matching ids against each system's
   `friendly` list and filtering out cores restricted to other boards. The
   Andromeda pre-release's `libretro.json` and `external.json` are not read.
+  The Supernova pre-release has a file per system instead,
+  `manifest/core/<namespace>/<system>.json` in the same two places, with the
+  same fields; a user file replaces the firmware's system of the same name.
   PICO-8 and TIC-80 carts use the default core of `PICO-8` and `TIC-80`.
 - The muOS panic combo (`R2 + Select + B`) kills the process named in
   `/opt/muos/config/system/foreground_process`. zitch writes the game's pid

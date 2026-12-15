@@ -1,8 +1,8 @@
 //! muOS: detected by its launch script, which also runs ROMs the way
 //! its menu does; its RetroArch cores and launch scripts per system,
-//! read from its assign metadata on Jacaranda and its core.json on
-//! Andromeda; and its panic combo, which kills the process named in a
-//! file.
+//! read from its assign metadata on Jacaranda, its core.json on
+//! Andromeda and its file per system on Supernova; and its panic combo,
+//! which kills the process named in a file.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -35,6 +35,12 @@ pub(super) const ASSIGN_DIR: &str = "/opt/muos/share/info/assign";
 /// which the menu never picks.
 pub(super) const MANIFEST_DIR: &str = "/opt/muos/share/info/manifest";
 pub(super) const USER_MANIFEST_DIR: &str = "/run/muos/storage/info/manifest";
+/// Supernova split `core.json` into a file per system, named for the
+/// system inside a folder per namespace: `Nintendo/Nintendo Game Boy
+/// Color.json`. A user file of the same name in any namespace replaces
+/// the firmware's (`manifest.sh`).
+pub(super) const SYSTEM_DIR: &str = "/opt/muos/share/info/manifest/core";
+pub(super) const USER_SYSTEM_DIR: &str = "/run/muos/storage/info/manifest/core";
 pub(super) const CORE_DIR: &str = "/opt/muos/share/core";
 /// What the firmware's R2+Select+B panic combo kills (`proc_die.sh`).
 /// The app launcher set it to zitch; while a game has the screen it must
@@ -60,23 +66,73 @@ pub(super) fn assign_key(id: &str) -> &str {
     }
 }
 
-/// Whether this is Andromeda's layout rather than Jacaranda's.
+/// Whether this is Andromeda's or Supernova's layout rather than
+/// Jacaranda's.
 fn core_json_here() -> bool {
-    [USER_MANIFEST_DIR, MANIFEST_DIR]
-        .iter()
-        .any(|dir| Path::new(dir).join("core.json").is_file())
+    Path::new(SYSTEM_DIR).is_dir()
+        || [USER_MANIFEST_DIR, MANIFEST_DIR]
+            .iter()
+            .any(|dir| Path::new(dir).join("core.json").is_file())
 }
 
-/// `core.json`, the user copy first, as the launch script picks it.
+/// The systems this firmware lists: Supernova's files when it has them,
+/// or `core.json`, the user copy first, as the launch script picks it.
 fn read_core_json() -> Option<CoreJson> {
+    if Path::new(SYSTEM_DIR).is_dir() {
+        return Some(read_system_dirs(&[
+            Path::new(SYSTEM_DIR),
+            Path::new(USER_SYSTEM_DIR),
+        ]));
+    }
     [USER_MANIFEST_DIR, MANIFEST_DIR].iter().find_map(|dir| {
         let path = Path::new(dir).join("core.json");
         parse_core_json(&std::fs::read_to_string(path).ok()?)
     })
 }
 
+/// Every `<namespace>/<system>.json` under `dirs`, by system. A later
+/// directory's file replaces an earlier one's; a file that doesn't
+/// parse is skipped.
+pub(super) fn read_system_dirs(dirs: &[&Path]) -> CoreJson {
+    let mut systems = CoreJson::new();
+    let entries = |dir: &Path| {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| Some(entry.ok()?.path()))
+    };
+    for dir in dirs {
+        for path in entries(dir).flat_map(|namespace| entries(&namespace)) {
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(name) = path.file_stem().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let Ok(json) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            match serde_json::from_str(&json) {
+                Ok(system) => {
+                    systems.insert(name.to_string(), system);
+                }
+                Err(error) => log::warn!("{}: {error}", path.display()),
+            }
+        }
+    }
+    systems
+}
+
 /// Every system that resolves here, by dash id.
 pub(super) fn resolve_systems() -> HashMap<String, System> {
+    let systems = read_systems();
+    if systems.is_empty() {
+        log::warn!("no emulator systems found; ROMs and carts won't launch");
+    }
+    systems
+}
+
+fn read_systems() -> HashMap<String, System> {
     let ids = ROM_IDS.iter().chain(&[PICO8, TIC80]);
     if let Some(systems) = read_core_json() {
         let board = board();
@@ -644,6 +700,59 @@ catalogue=Nintendo NES - Famicom\nlookup=0\n\n[friendly]\nNintendo NES - Famicom
         // Listed, but its default core is not.
         assert_eq!(core("nes", None), None);
         assert!(parse_core_json("not json").is_none());
+    }
+
+    #[test]
+    fn systems_come_from_a_file_each_on_supernova() {
+        let root = std::env::temp_dir().join(format!("zitch-muos-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |rel: &str, json: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, json).unwrap();
+        };
+        let gbc = |default: &str| {
+            format!(
+                r#"{{"catalogue": "Nintendo Game Boy Color", "default": "{default}",
+                "friendly": ["gbc"], "runtime": "libretro", "libretro": {{
+                "gambatte": {{"core": "gambatte_libretro.so", "config": "Gambatte"}},
+                "mgba": {{"core": "mgba_libretro.so"}}}}}}"#
+            )
+        };
+        write(
+            "base/Nintendo/Nintendo Game Boy Color.json",
+            &gbc("gambatte"),
+        );
+        write(
+            "base/Atari/Atari 2600.json",
+            r#"{"default": "stella", "friendly": ["a2600"],
+            "libretro": {"stella": {"core": "stella_libretro.so"}}}"#,
+        );
+        write("base/Atari/broken.json", "not json");
+        write("base/optimised.json", "{}");
+        let (base, user) = (root.join("base"), root.join("user"));
+
+        let systems = read_system_dirs(&[&base, &user]);
+        assert_eq!(systems.len(), 2);
+        let found = resolve_core("gbc", &systems, None).unwrap();
+        assert_eq!(found.name, "Nintendo Game Boy Color");
+        assert_eq!(found.launcher, "mu-gambatte");
+        assert_eq!(found.core, "gambatte_libretro.so");
+        assert_eq!(
+            resolve_core("a26", &systems, None).unwrap().launcher,
+            "mu-stella"
+        );
+
+        // A user file replaces the system of the same name, in any namespace.
+        write("user/Other/Nintendo Game Boy Color.json", &gbc("mgba"));
+        let systems = read_system_dirs(&[&base, &user]);
+        assert_eq!(systems.len(), 2);
+        assert_eq!(
+            resolve_core("gbc", &systems, None).unwrap().launcher,
+            "mu-mgba"
+        );
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
