@@ -4324,6 +4324,7 @@ impl App {
                 &m,
                 ui.max_rect(),
                 &format!("Launching {title}\u{2026}"),
+                crate::handheld::quit_combo().then_some("Hold Hotkey + Start to quit"),
             );
         }
         self.intro.draw(ui.ctx(), ui.max_rect(), self.glyphs.logo());

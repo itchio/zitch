@@ -165,6 +165,13 @@ pub fn game_ended() {
     }
 }
 
+/// Whether the hotkey and Start, held, get the user out of a game here:
+/// zitch ends its own games on it, and the firmware's emulators quit on
+/// the same combo.
+pub fn quit_combo() -> bool {
+    firmware().is_some_and(|f| f.quit_combo())
+}
+
 /// Whether holding the quit combo ends what is running now: on a
 /// firmware that asks for it, a game zitch started itself. An emulator
 /// behind the firmware's launcher quits on the firmware's own combo, and

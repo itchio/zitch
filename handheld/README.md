@@ -710,6 +710,7 @@ make knulli-app                         # package target/zitch-knulli.zip, to un
   zitch up, so zitch reads the pad behind them and ends the game when hotkey +
   Start is held for half a second (`Firmware::quit_combo`, `host_sdl.rs`); the
   pad is read once a second there, so it takes up to a second and a half.
+  The "Launching…" screen shows this combo.
   Knulli's kill combo (R1 + L2 twice) asks EmulationStation to end what it
   launched, which is zitch and everything under it, so it returns to the menu.
 - **LÖVE:** Knulli ships no LÖVE; the bundled 11.5 finds its libraries on the

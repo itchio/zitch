@@ -4345,7 +4345,8 @@ pub fn drawer(
 
 /// Covers everything with one line while the app hands the screen to a
 /// game or shuts down, so the last frame drawn says what is happening.
-pub fn curtain(ctx: &egui::Context, m: &Metrics, screen: Rect, text: &str) {
+/// `hint` is a smaller line under it.
+pub fn curtain(ctx: &egui::Context, m: &Metrics, screen: Rect, text: &str, hint: Option<&str>) {
     egui::Area::new(egui::Id::new("curtain"))
         .order(egui::Order::Foreground)
         .fixed_pos(screen.min)
@@ -4361,6 +4362,15 @@ pub fn curtain(ctx: &egui::Context, m: &Metrics, screen: Rect, text: &str) {
                 bold(m.dialog),
                 TEXT,
             );
+            if let Some(hint) = hint {
+                ui.painter().text(
+                    screen.center() + vec2(0.0, m.dialog * 1.6),
+                    egui::Align2::CENTER_CENTER,
+                    hint,
+                    FontId::proportional(m.caption),
+                    DIM,
+                );
+            }
         });
 }
 
