@@ -17,6 +17,8 @@ use super::*;
 pub(super) const LAUNCH_SCRIPT: &str = "/opt/muos/script/mux/launch.sh";
 /// Where Andromeda keeps the launch handoff files; Jacaranda uses /tmp.
 pub(super) const RUN_DIR: &str = "/run/muos";
+/// The firmware's version, e.g. `2612_SUPERNOVA`.
+pub(super) const VERSION: &str = "/opt/muos/config/system/version";
 /// The hardware model, e.g. `rg35xx-h` or `tui-brick-pro`.
 pub(super) const BOARD_NAME: &str = "/opt/muos/device/config/board/name";
 /// The governor the firmware goes back to after content.
@@ -323,6 +325,14 @@ pub fn release() -> Release {
     })
 }
 
+/// The release's name out of the firmware's version, as device info
+/// reports it: `supernova` from `2612_SUPERNOVA`.
+pub(super) fn codename(version: &str) -> Option<String> {
+    let name = version.trim().rsplit('_').next()?;
+    (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphabetic()))
+        .then(|| name.to_ascii_lowercase())
+}
+
 /// The hardware model the firmware was built for, e.g. `rg35xx-h`.
 pub fn board() -> Option<String> {
     let name = std::fs::read_to_string(BOARD_NAME).ok()?;
@@ -459,7 +469,14 @@ impl Firmware for Muos {
         if let Some(board) = board() {
             details.push(("board", board));
         }
-        details.push(("release", release().name().to_string()));
+        // The launch script only tells Jacaranda from what came after.
+        let named = std::fs::read_to_string(VERSION)
+            .ok()
+            .and_then(|version| codename(&version));
+        details.push((
+            "release",
+            named.unwrap_or_else(|| release().name().to_string()),
+        ));
         details
     }
 
@@ -753,6 +770,14 @@ catalogue=Nintendo NES - Famicom\nlookup=0\n\n[friendly]\nNintendo NES - Famicom
         );
 
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_release_is_named_by_the_version_file() {
+        assert_eq!(codename("2612_SUPERNOVA\n").as_deref(), Some("supernova"));
+        assert_eq!(codename("2606.0_ANDROMEDA").as_deref(), Some("andromeda"));
+        assert_eq!(codename("2606.0"), None);
+        assert_eq!(codename(""), None);
     }
 
     #[test]

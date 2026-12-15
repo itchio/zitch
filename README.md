@@ -22,7 +22,7 @@ directory or on PATH.
 
 zitch also runs on Linux handhelds through an SDL2 host. Tested firmwares:
 
-* [muOS](https://muos.dev/) (Jacaranda, Andromeda): Anbernic RG35XX H, Anbernic RG40XX H
+* [muOS](https://muos.dev/) (Jacaranda, Andromeda, Supernova pre-release): Anbernic RG35XX H, Anbernic RG40XX H, Anbernic RG34XX SP
 * [spruceOS](https://github.com/spruceUI/spruceOS): TrimUI Brick Pro
 * [BananaOS](https://github.com/JorreFog/BananaLinux): Anbernic RG DS Plus
 * [Knulli](https://knulli.org): Anbernic RG35XX H

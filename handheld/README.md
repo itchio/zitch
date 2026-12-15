@@ -8,7 +8,7 @@ baseline runs across every tested firmware.
 
 | Firmware | Tested devices | glibc / SDL2 / Display | Package / install | Deploy & shot targets |
 | --- | --- | --- | --- | --- |
-| [muOS](#muos) (Jacaranda, Andromeda) | RG35XX H, RG40XX H | 2.38 / 2.28 (`mali`) | `.muxapp` (or PortMaster) | `handheld-deploy`, `handheld-shot` |
+| [muOS](#muos) (Jacaranda, Andromeda, Supernova pre-release) | RG35XX H, RG40XX H, RG34XX SP | 2.38 / 2.28 (`mali`) | `.muxapp` (or PortMaster) | `handheld-deploy`, `handheld-shot` |
 | [spruceOS](#spruceos) | TrimUI Brick Pro | 2.38 / 2.30 (`mali`) | `zitch-spruce.zip` (`App/`) | `spruce-deploy`, `spruce-shot` |
 | [BananaOS](#bananaos) | RG DS Plus | 2.41 / 2.32 (`KMSDRM`, dual-screen) | `zitch-bananaos.zip` (Store app) | `bananaos-app`, `bananaos-deploy`, `bananaos-shot` |
 | [Knulli](#knulli) | RG35XX H | 2.40 / 2.32 (`mali`) | `zitch-knulli.zip` (`roms/ports`) | `knulli-app`, `knulli-deploy`, `knulli-shot` |
@@ -364,7 +364,8 @@ ZITCH_SELF_UPDATE_DIR=/tmp/archive ZITCH_SELF_UPDATE_VERSION=0.0.1 make run
 
 ### muOS
 
-Tested on the Anbernic RG35XX H and RG40XX H, on both Jacaranda and Andromeda.
+Tested on the Anbernic RG35XX H (Jacaranda), RG34XX SP (Andromeda 2606.0) and
+RG40XX H (Andromeda, and the Supernova pre-release `2612_SUPERNOVA`).
 
 #### Commands and packaging
 
