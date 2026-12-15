@@ -16,6 +16,7 @@ mod appimage;
 mod bananaos;
 mod content;
 mod display;
+mod knulli;
 mod love;
 mod muos;
 mod running;
@@ -130,7 +131,8 @@ pub fn firmware() -> Option<&'static dyn Firmware> {
     *FIRMWARE.get_or_init(|| {
         let firmware = muos::detect()
             .or_else(spruce::detect)
-            .or_else(bananaos::detect);
+            .or_else(bananaos::detect)
+            .or_else(knulli::detect);
         if let Some(firmware) = firmware {
             log::info!("firmware: {}", firmware.name());
         }

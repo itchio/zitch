@@ -1,4 +1,4 @@
-.PHONY: cover-icons handheld-host build release run run-verbose run-handheld run-tv shot shots shots-baseline shots-check check fmt clean help sync-butler handheld handheld-sysroot handheld-deploy handheld-shot handheld-love handheld-glyph handheld-gl4es handheld-stage handheld-muxapp handheld-port handheld-port-install handheld-sdl-procs spruce-icon spruce-deploy spruce-shot spruce-app bananaos-app bananaos-deploy bananaos-shot knulli-deploy knulli-shot run-sdl shim-check
+.PHONY: cover-icons handheld-host build release run run-verbose run-handheld run-tv shot shots shots-baseline shots-check check fmt clean help sync-butler handheld handheld-sysroot handheld-deploy handheld-shot handheld-love handheld-glyph handheld-gl4es handheld-stage handheld-muxapp handheld-port handheld-port-install handheld-sdl-procs spruce-icon spruce-deploy spruce-shot spruce-app bananaos-app bananaos-deploy bananaos-shot knulli-deploy knulli-shot knulli-app run-sdl shim-check
 
 # Extra flags for the app, e.g. make run ARGS="--api-key-file ~/.itch-key"
 ARGS ?=
@@ -42,6 +42,7 @@ help:
 	@echo "make spruce-app       package it as target/zitch-spruce.zip, a spruceOS app folder"
 	@echo "make knulli-deploy    copy it into Knulli's Ports folder over ssh (HANDHELD=root@<ip>)"
 	@echo "make knulli-shot      run it on a Knulli device from its menu and fetch a screenshot"
+	@echo "make knulli-app       package it as target/zitch-knulli.zip, to unpack into Knulli's roms/ports"
 	@echo "make bananaos-app     package target/zitch-bananaos.zip for BananaOS's Store"
 	@echo "make bananaos-deploy  install it on a BananaOS device through its Store over ssh (HANDHELD=root@<ip>)"
 	@echo "make bananaos-shot    run it on a BananaOS device from its menu and fetch a screenshot"
@@ -413,6 +414,17 @@ knulli-shot: knulli-deploy
 	echo "--screenshot /tmp/zitch.png $(ARGS)" | ssh $(HANDHELD) '$(call SHOT_RUN,$(KNULLI_LAUNCH),$(KNULLI_APP))'
 	scp -q $(HANDHELD):/tmp/zitch.png /tmp/zitch-knulli.png
 	@echo /tmp/zitch-knulli.png
+
+# The Ports entry and its folder as a zip to unpack into roms/ports.
+KNULLI_ZIP = target/zitch-knulli.zip
+knulli-app: handheld-stage
+	rm -rf target/knulli-app $(KNULLI_ZIP)
+	mkdir -p target/knulli-app
+	cp -r $(STAGE) target/knulli-app/zitch
+	cp $(KNULLI_DIR)/itch.io.sh target/knulli-app/
+	chmod +x target/knulli-app/itch.io.sh
+	cd target/knulli-app && zip -rq ../zitch-knulli.zip itch.io.sh zitch
+	@ls -lh $(KNULLI_ZIP) | awk '{print "$(KNULLI_ZIP): " $$5}'
 
 # --- BananaOS ----------------------------------------------------------------
 # The same binary: BananaOS's glibc (2.41) and SDL2 (2.32) are newer than

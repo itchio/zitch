@@ -11,6 +11,7 @@ baseline runs across every tested firmware.
 | [muOS](#muos) (Jacaranda, Andromeda) | RG35XX H, RG40XX H | 2.38 / 2.28 (`mali`) | `.muxapp` (or PortMaster) | `handheld-deploy`, `handheld-shot` |
 | [spruceOS](#spruceos) | TrimUI Brick Pro | 2.38 / 2.30 (`mali`) | `zitch-spruce.zip` (`App/`) | `spruce-deploy`, `spruce-shot` |
 | [BananaOS](#bananaos) | RG DS Plus | 2.41 / 2.32 (`KMSDRM`, dual-screen) | `zitch-bananaos.zip` (Store app) | `bananaos-app`, `bananaos-deploy`, `bananaos-shot` |
+| [Knulli](#knulli) | RG35XX H | 2.40 / 2.32 (`mali`) | `zitch-knulli.zip` (`roms/ports`) | `knulli-app`, `knulli-deploy`, `knulli-shot` |
 | [PortMaster](#portmaster) | muOS | Host firmware's libc / SDL2 | `zitch.zip` | `handheld-port`, `handheld-port-install` |
 
 ---
@@ -41,9 +42,9 @@ firmwares.
 
 The sysroot is pulled from a muOS device because it carries the
 oldest glibc (2.38) and SDL2 (2.28) among the tested devices; spruceOS
-(2.38 / 2.30) and BananaOS (2.41 / 2.32) ship equal or newer versions with the
-same soname, so the resulting binary runs on all of them. Re-run
-`make handheld-sysroot` after `cargo clean` or a firmware update.
+(2.38 / 2.30), Knulli (2.40 / 2.32) and BananaOS (2.41 / 2.32) ship equal or
+newer versions with the same soname, so the resulting binary runs on all of
+them. Re-run `make handheld-sysroot` after `cargo clean` or a firmware update.
 
 ### Shared build targets
 
@@ -92,6 +93,8 @@ per firmware:
   SSH directly needs it sourced first).
 - `bananaos.rs` — detected by `NAME=BananaOS` in `/etc/os-release` and
   `/usr/libexec/banana/run-port`.
+- `knulli.rs` — detected by `OS_NAME="knulli"` in `/etc/os-release` and
+  `/usr/bin/emulatorlauncher`.
 
 `handheld::firmware()` runs those checks in order at startup. Adding support
 for another firmware means adding a module with a `detect()` function and an
@@ -336,6 +339,7 @@ to exit, remove `args`, print `zitch.log`, and fetch the PNG:
 make handheld-shot HANDHELD=root@<ip> ARGS="--screenshot-script wait:10000,capture"
 make spruce-shot   HANDHELD=<host>    ARGS="--screenshot-script wait:10000,capture"
 make bananaos-shot HANDHELD=root@<ip> ARGS="--screenshot-script wait:10000,capture"
+make knulli-shot   HANDHELD=root@<ip> ARGS="--screenshot-script wait:10000,capture"
 ```
 
 `--screenshot` reads back from GL. To capture what is actually on the panel,
@@ -633,6 +637,86 @@ make bananaos-shot   HANDHELD=root@<ip>   # deploy, launch from banana-ui, fetch
 
 ---
 
+### Knulli
+
+Tested on the Anbernic RG35XX H with Knulli Scarab (20260511).
+[Knulli](https://knulli.org) is a Batocera fork: a Buildroot system with glibc
+2.40 and SDL2 2.32 (`mali` video driver, no X11, Wayland or DRM), both newer
+than the sysroot baseline, so the shared arm64 binary runs as is. Its root
+filesystem is a read-only squashfs under a tmpfs overlay; everything that
+persists lives under `/userdata` (exFAT — no Unix permissions or symlinks,
+though binaries execute from it).
+
+#### Commands and packaging
+
+```
+make knulli-deploy HANDHELD=root@<ip>   # copy stage into roms/ports/zitch and itch.io.sh beside it
+make knulli-shot   HANDHELD=root@<ip>   # deploy, launch from the menu, fetch /tmp/zitch-knulli.png
+make knulli-app                         # package target/zitch-knulli.zip, to unzip into roms/ports
+```
+
+- **Installing:** Unzip `zitch-knulli.zip` into `/userdata/roms/ports` (the
+  `roms/ports` folder of the card or network share) and have EmulationStation
+  update its game lists; "itch.io" appears under Ports.
+- **Updating:** No in-app self-update. Unzip a newer `zitch-knulli.zip` over
+  the old one; config, database, covers, and installed games live under
+  `/userdata/system` and are left alone.
+
+#### Menu integration and storage
+
+- EmulationStation lists every `.sh` in `/userdata/roms/ports` and runs it
+  through `emulatorlauncher`. `handheld/knulli/itch.io.sh` is that script; the
+  app folder `zitch/` sits beside it and holds no `.sh` of its own, so the
+  menu shows one entry.
+- `itch.io.sh` keeps config, butler's database, and installed games under
+  `/userdata/system/.config/zitch`, the cover cache under
+  `/userdata/system/.cache`, and logs to `zitch.log` in the app folder.
+- `emulatorlauncher` sets `SDL_GAMECONTROLLERCONFIG` for a port, naming
+  buttons by position, so on Nintendo-labelled boards SDL's A is the button
+  labelled B. `itch.io.sh` swaps the A/B and X/Y pairs so the map names
+  buttons by their labels.
+- EmulationStation's web API on `localhost:1234` launches an entry as a menu
+  pick does (`curl -X POST -d /userdata/roms/ports/itch.io.sh
+  localhost:1234/launch`, used by `knulli-shot`); `/reloadgames` rescans the
+  folders and `/runningGame` reports what is up. A launch sent while a reload
+  is still going is accepted and dropped. The launcher's own output is in
+  `/userdata/system/logs/es_launch_stdout.log` and `es_launch_stderr.log`.
+
+#### Emulators and runtime quirks
+
+- **ROMs and emulators:** zitch starts a ROM the way the menu does, with
+  `emulatorlauncher -system <name> -rom <path>`, which picks the emulator and
+  core, writes the emulator's config (bezels and shaders included), and runs
+  it. The menu passes its pad options (`-p1index`, `-p1guid`, …) to the
+  launcher only, so zitch copies them from the command line of the
+  `emulatorlauncher` it was started by. The launcher's and zitch's environment
+  (`XDG_*`, pad map) is stripped. The launcher's log lines go to `zitch.log`.
+- **Systems:** A system runs here when it has an emulator in
+  `/usr/share/knulli/configgen/configgen-defaults.yml` (the board's
+  `configgen-defaults-arch.yml` wins) and, for a libretro core, the core file
+  exists in `/usr/lib/libretro`. The user's `global.emulator`, `<system>.emulator`
+  and `<system>.core` in `/userdata/system/knulli.conf` win over both, as they
+  do in the launcher. Display names come from
+  `/usr/share/emulationstation/es_systems.cfg`. PICO-8 carts go to the system
+  `pico8` (Fake-08 unless the user installed the official one).
+- **Quitting a game:** RetroArch quits on the firmware's hotkey + Start and
+  comes back to zitch. LÖVE and Linux games quit through their own menus.
+  Knulli's kill combo (R1 + L2 twice) asks EmulationStation to end what it
+  launched, which is zitch and everything under it, so it returns to the menu.
+- **LÖVE:** Knulli ships no LÖVE; the bundled 11.5 finds its libraries on the
+  firmware.
+- `knulli-mouse: not found` in `es_launch_stderr.log` after a port exits is
+  the firmware's own.
+
+#### Device notes (RG35XX H)
+
+- Allwinner H700, Mali-G31, `/dev/fb0` 640×480, kernel 4.9.
+- One pad, `Anbernic RG35XX-H Controller` on `/dev/input/event1`; the d-pad is
+  a hat. Writing `input_event` structs to that node works as a fake press.
+- `knulli-screenshot <file>` captures what is on the panel.
+
+---
+
 ### PortMaster
 
 Cross-firmware port package built from the same `handheld-stage` payload.
@@ -665,8 +749,9 @@ make handheld-port-install HANDHELD=root@<muos-ip>   # install via harbourmaster
   Logs go to `log.txt` in the port folder. Extra flags are read from `args`
   like the other launch scripts.
 - On **muOS**, `muos::detect()` succeeds so ROMs, fantasy console carts, LÖVE,
-  and Linux builds all work. On other firmwares where PortMaster runs (Knulli,
-  ROCKNIX, ArkOS, NextUI), zitch is a library and installer only; launching
+  and Linux builds all work, and likewise `knulli::detect()` on Knulli (not
+  tested as a PortMaster install). On other firmwares where PortMaster runs
+  (ROCKNIX, ArkOS, NextUI), zitch is a library and installer only; launching
   games requires a `Firmware` module for that firmware.
 - To launch the PortMaster install over SSH on muOS the way Explore does:
 
