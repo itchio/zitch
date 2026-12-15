@@ -403,7 +403,11 @@ fn run(config: Config, emit: &Emitter, commands: mpsc::Receiver<Command>) -> Res
         current(&link).address
     ));
     match client.call(VersionGetParams {}) {
-        Ok(version) => emit.send(Event::ButlerVersion(butler_version_label(&version))),
+        Ok(version) => {
+            let label = butler_version_label(&version);
+            crate::device_info::set_butler_version(&label);
+            emit.send(Event::ButlerVersion(label));
+        }
         Err(error) => log::warn!("butler version: {error:#}"),
     }
 

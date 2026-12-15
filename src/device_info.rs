@@ -2,6 +2,7 @@
 //! allows it. Best effort: anything unknown is left out, nothing here
 //! can fail the sign-in.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Map, Value, json};
@@ -12,6 +13,14 @@ use crate::handheld;
 /// in the low, or 0 before the first frame. Set by the interface thread,
 /// read by the backend's.
 static RESOLUTION: AtomicU64 = AtomicU64::new(0);
+
+/// The running butler's version, or None before it has answered.
+static BUTLER_VERSION: Mutex<Option<String>> = Mutex::new(None);
+
+/// Records the version of the butler zitch is talking to.
+pub fn set_butler_version(version: &str) {
+    *BUTLER_VERSION.lock().unwrap() = Some(version.to_string());
+}
 
 /// Records the screen size the interface is laid out for, in pixels.
 pub fn set_resolution(width: f32, height: f32) {
@@ -32,11 +41,9 @@ pub fn gather() -> String {
     Value::Object(fields()).to_string()
 }
 
-/// [`gather`] plus zitch's version and the LÖVE here, for a
-/// compatibility report.
+/// [`gather`] plus the LÖVE here, for a compatibility report.
 pub fn for_report() -> String {
     let mut info = fields();
-    info.insert("zitch".into(), json!(env!("ZITCH_VERSION")));
     if let Some(love) = handheld::love_version() {
         info.insert("love".into(), json!(love));
     }
@@ -45,6 +52,10 @@ pub fn for_report() -> String {
 
 fn fields() -> Map<String, Value> {
     let mut info = Map::new();
+    info.insert("zitch".into(), json!(env!("ZITCH_VERSION")));
+    if let Some(version) = BUTLER_VERSION.lock().unwrap().as_deref() {
+        info.insert("butler".into(), json!(version));
+    }
     let firmware = handheld::firmware();
     info.insert(
         "platform".into(),
@@ -69,20 +80,27 @@ fn fields() -> Map<String, Value> {
 mod tests {
     use super::*;
 
-    // One test: they share the resolution static.
+    // One test: they share the statics.
     #[test]
     fn gathers_what_is_known() {
         RESOLUTION.store(0, Ordering::Relaxed);
         let info: Value = serde_json::from_str(&gather()).unwrap();
         assert!(info.get("resolution").is_none());
+        assert!(info.get("butler").is_none());
+        assert_eq!(info["zitch"], env!("ZITCH_VERSION"));
         set_resolution(0.0, 480.0);
         assert_eq!(resolution(), None);
 
         set_resolution(640.0, 480.0);
+        set_butler_version("15.24.0");
         let info: Value = serde_json::from_str(&gather()).unwrap();
         assert_eq!(info["os"], std::env::consts::OS);
         assert_eq!(info["arch"], std::env::consts::ARCH);
         assert_eq!(info["resolution"], "640x480");
+        assert_eq!(info["butler"], "15.24.0");
+        let report: Value = serde_json::from_str(&for_report()).unwrap();
+        assert_eq!(report["zitch"], env!("ZITCH_VERSION"));
+        assert_eq!(report["butler"], "15.24.0");
         // Off-device the firmware fields stay out rather than default.
         if info["platform"] == "desktop" {
             assert!(info.get("board").is_none());
