@@ -1,6 +1,6 @@
 //! muOS: detected by its launch script, which also runs ROMs the way
 //! its menu does; its RetroArch cores and launch scripts per system,
-//! read from its assign metadata on Jacaranda and its manifests on
+//! read from its assign metadata on Jacaranda and its core.json on
 //! Andromeda; and its panic combo, which kills the process named in a
 //! file.
 
@@ -26,13 +26,13 @@ pub(super) const DEFAULT_GOVERNOR: &str = "/opt/muos/device/config/cpu/default";
 /// launcher and an ini per launcher naming the core. The launch script
 /// reads the launcher named in rom_go from here.
 pub(super) const ASSIGN_DIR: &str = "/opt/muos/share/info/assign";
-/// The same on Andromeda: `assign.json` maps ids to a system name, and
-/// `libretro.json` and `external.json` hold each system's cores under
-/// that name, with `default` naming one. The user copy wins, as it does
-/// in the launch script. The launcher the script wants is the core's key
-/// with a prefix for its runtime: `mu-` sends a libretro core to Pickles,
-/// `ext-` an external one to its own launcher, and no prefix means
-/// RetroArch, which the menu never picks.
+/// The same on Andromeda: `core.json` holds each system by name, with
+/// its `friendly` ids, its cores in a `libretro` and an `external` group,
+/// and `default` naming one. The user copy wins, as it does in the launch
+/// script. The launcher the script wants is the core's key with a prefix
+/// for its group: `mu-` sends a libretro core to Pickles, `ext-` an
+/// external one to its own launcher, and no prefix means RetroArch,
+/// which the menu never picks.
 pub(super) const MANIFEST_DIR: &str = "/opt/muos/share/info/manifest";
 pub(super) const USER_MANIFEST_DIR: &str = "/run/muos/storage/info/manifest";
 pub(super) const CORE_DIR: &str = "/opt/muos/share/core";
@@ -60,30 +60,28 @@ pub(super) fn assign_key(id: &str) -> &str {
     }
 }
 
-pub(super) fn manifests_here() -> bool {
-    Path::new(MANIFEST_DIR).join("libretro.json").is_file()
+/// Whether this is Andromeda's layout rather than Jacaranda's.
+fn core_json_here() -> bool {
+    [USER_MANIFEST_DIR, MANIFEST_DIR]
+        .iter()
+        .any(|dir| Path::new(dir).join("core.json").is_file())
+}
+
+/// `core.json`, the user copy first, as the launch script picks it.
+fn read_core_json() -> Option<CoreJson> {
+    [USER_MANIFEST_DIR, MANIFEST_DIR].iter().find_map(|dir| {
+        let path = Path::new(dir).join("core.json");
+        parse_core_json(&std::fs::read_to_string(path).ok()?)
+    })
 }
 
 /// Every system that resolves here, by dash id.
 pub(super) fn resolve_systems() -> HashMap<String, System> {
     let ids = ROM_IDS.iter().chain(&[PICO8, TIC80]);
-    if manifests_here() {
-        let read = |name: &str| {
-            [USER_MANIFEST_DIR, MANIFEST_DIR]
-                .iter()
-                .find_map(|dir| std::fs::read_to_string(Path::new(dir).join(name)).ok())
-        };
-        let aliases = read("assign.json")
-            .map(|json| parse_assign(&json))
-            .unwrap_or_default();
-        let manifests: Vec<(&str, Manifest)> =
-            [("mu-", "libretro.json"), ("ext-", "external.json")]
-                .iter()
-                .filter_map(|(prefix, name)| Some((*prefix, parse_manifest(name, &read(name)?)?)))
-                .collect();
+    if let Some(systems) = read_core_json() {
         let board = board();
         ids.filter_map(|id| {
-            let system = resolve_manifest(id, &aliases, &manifests, board.as_deref())?;
+            let system = resolve_core(id, &systems, board.as_deref())?;
             Some((id.to_string(), system))
         })
         .collect()
@@ -98,17 +96,22 @@ pub(super) fn resolve_systems() -> HashMap<String, System> {
     }
 }
 
-/// Systems by name, each with its cores.
-type Manifest = HashMap<String, ManifestSystem>;
+/// `core.json`: systems by name.
+type CoreJson = HashMap<String, CoreSystem>;
 
 #[derive(serde::Deserialize)]
-pub(super) struct ManifestSystem {
+pub(super) struct CoreSystem {
     default: String,
-    cores: HashMap<String, ManifestCore>,
+    #[serde(default)]
+    friendly: Vec<String>,
+    #[serde(default)]
+    libretro: HashMap<String, Core>,
+    #[serde(default)]
+    external: HashMap<String, Core>,
 }
 
 #[derive(serde::Deserialize)]
-pub(super) struct ManifestCore {
+pub(super) struct Core {
     core: String,
     #[serde(default)]
     require: Require,
@@ -122,30 +125,27 @@ pub(super) struct Require {
     device: Vec<String>,
 }
 
-pub(super) fn parse_manifest(name: &str, json: &str) -> Option<Manifest> {
+pub(super) fn parse_core_json(json: &str) -> Option<CoreJson> {
     match serde_json::from_str(json) {
-        Ok(manifest) => Some(manifest),
+        Ok(systems) => Some(systems),
         Err(error) => {
-            log::warn!("{name}: {error}");
+            log::warn!("core.json: {error}");
             None
         }
     }
 }
 
-/// Resolves a dash id through `assign.json` and the first manifest that
-/// lists the system, the way the launch script looks a core up. Each
-/// manifest comes with its runtime prefix.
-pub(super) fn resolve_manifest(
-    id: &str,
-    aliases: &HashMap<String, String>,
-    manifests: &[(&str, Manifest)],
-    board: Option<&str>,
-) -> Option<System> {
-    let assign = aliases.get(assign_key(id))?;
-    let (prefix, system) = manifests
+/// Resolves a dash id to the system listing it as `friendly`, and that
+/// system's default core in whichever group has it.
+pub(super) fn resolve_core(id: &str, systems: &CoreJson, board: Option<&str>) -> Option<System> {
+    let key = assign_key(id);
+    let (assign, system) = systems
         .iter()
-        .find_map(|(prefix, m)| Some((prefix, m.get(assign)?)))?;
-    let Some(core) = system.cores.get(&system.default) else {
+        .find(|(_, s)| s.friendly.iter().any(|f| f == key))?;
+    let found = [("mu-", &system.libretro), ("ext-", &system.external)]
+        .into_iter()
+        .find_map(|(prefix, group)| Some((prefix, group.get(&system.default)?)));
+    let Some((prefix, core)) = found else {
         log::warn!("{assign}: default core {} is not listed", system.default);
         return None;
     };
@@ -310,7 +310,7 @@ fn launch_rom(
     } = system;
     // Without the core or the ini the launch script exits at once with
     // the reason only in the log.
-    if manifests_here() {
+    if core_json_here() {
         let so = Path::new(CORE_DIR).join(core);
         if core.ends_with(".so") && !so.is_file() {
             bail!(
@@ -566,44 +566,60 @@ catalogue=Nintendo NES - Famicom\nlookup=0\n\n[friendly]\nNintendo NES - Famicom
         assert_eq!(lookup("gba"), None);
     }
 
-    const LIBRETRO_JSON: &str = r#"{
+    const CORE_JSON: &str = r#"{
       "Nintendo Game Boy Advance": {
         "name": "Nintendo Game Boy Advance",
         "default": "mgba",
-        "friendly": ["gba"],
+        "friendly": ["gba", "gameboyadvance"],
         "bios": [{"file": "gba_bios.bin"}],
-        "cores": {
+        "libretro": {
           "gpsp": {"name": "gpSP", "core": "gpsp_libretro.so"},
           "mgba": {"name": "mGBA", "core": "mgba_libretro.so", "governor": "performance"}
         }
       },
-      "Nintendo NES - Famicom": {"default": "nestopia", "cores": {}}
-    }"#;
-
-    const EXTERNAL_JSON: &str = r#"{
+      "Atari 2600": {
+        "default": "stella",
+        "friendly": ["a2600", "2600"],
+        "libretro": {"stella": {"core": "stella_libretro.so"}}
+      },
+      "Nintendo 3DS": {
+        "default": "azahar - standalone",
+        "runtime": "external",
+        "friendly": ["3ds"],
+        "external": {
+          "azahar - standalone": {
+            "core": "ext-azahar",
+            "launcher": "azahar.sh",
+            "require": {"device": ["rg-vita-pro"]}
+          }
+        }
+      },
+      "PICO-8": {
+        "default": "picante8",
+        "friendly": ["pico8", "pico"],
+        "libretro": {"picante8": {"core": "picante8_libretro.so"}},
+        "external": {"pico-8 - standalone": {"core": "ext-pico8-scale", "launcher": "pico8.sh"}}
+      },
       "Nintendo N64": {
         "default": "mupen64plus - standalone - glide",
-        "cores": {
+        "friendly": ["n64"],
+        "libretro": {"mupen64plus next": {"core": "mupen64plus_next_libretro.so"}},
+        "external": {
           "mupen64plus - standalone - glide": {"core": "ext-mupen64plus-gliden64", "launcher": "mupen64plus.sh"}
         }
-      }
+      },
+      "Nintendo NES - Famicom": {"default": "nestopia", "friendly": ["nes"], "libretro": {}},
+      "Nintendo DS": {"default": "melonds", "libretro": {"melonds": {"core": "melonds_libretro.so"}}}
     }"#;
 
+    fn core(id: &str, board: Option<&str>) -> Option<System> {
+        resolve_core(id, &parse_core_json(CORE_JSON).unwrap(), board)
+    }
+
     #[test]
-    fn ids_resolve_through_the_manifests() {
-        let aliases = parse_assign(ASSIGN_JSON);
-        let manifests = vec![
-            (
-                "mu-",
-                parse_manifest("libretro.json", LIBRETRO_JSON).unwrap(),
-            ),
-            (
-                "ext-",
-                parse_manifest("external.json", EXTERNAL_JSON).unwrap(),
-            ),
-        ];
+    fn ids_resolve_through_core_json() {
         assert_eq!(
-            resolve_manifest("gba", &aliases, &manifests, None),
+            core("gba", None),
             Some(System {
                 id: "gba".into(),
                 name: "Nintendo Game Boy Advance".into(),
@@ -612,41 +628,28 @@ catalogue=Nintendo NES - Famicom\nlookup=0\n\n[friendly]\nNintendo NES - Famicom
                 label: "Nintendo Game Boy Advance".into(),
             })
         );
-        // Only in the second manifest.
-        let n64 = resolve_manifest("n64", &aliases, &manifests, None).unwrap();
+        // a26 is a2600 in the friendly ids.
+        let a26 = core("a26", None).unwrap();
+        assert_eq!(a26.name, "Atari 2600");
+        assert_eq!(a26.launcher, "mu-stella");
+        // The default is in the libretro group; the external one is not picked.
+        assert_eq!(core("pico8", None).unwrap().core, "picante8_libretro.so");
+        // The default is only in the external group.
+        let n64 = core("n64", None).unwrap();
         assert_eq!(n64.core, "ext-mupen64plus-gliden64");
         assert_eq!(n64.launcher, "ext-mupen64plus - standalone - glide");
-        // Not in assign.json at all.
-        assert_eq!(resolve_manifest("nds", &aliases, &manifests, None), None);
-        // In assign.json, in no manifest.
-        assert_eq!(resolve_manifest("md", &aliases, &manifests, None), None);
+        // No system lists it as friendly.
+        assert_eq!(core("nds", None), None);
+        assert_eq!(core("md", None), None);
         // Listed, but its default core is not.
-        assert_eq!(resolve_manifest("nes", &aliases, &manifests, None), None);
-        assert!(parse_manifest("x.json", "not json").is_none());
+        assert_eq!(core("nes", None), None);
+        assert!(parse_core_json("not json").is_none());
     }
 
     #[test]
     fn a_core_for_other_boards_is_left_out() {
-        let aliases = parse_assign(r#"{"3ds": "Nintendo 3DS"}"#);
-        let external = r#"{
-          "Nintendo 3DS": {
-            "default": "azahar - standalone",
-            "cores": {
-              "azahar - standalone": {
-                "core": "ext-azahar",
-                "launcher": "azahar.sh",
-                "require": {"device": ["rg-vita-pro"]}
-              }
-            }
-          }
-        }"#;
-        let manifests = vec![("ext-", parse_manifest("external.json", external).unwrap())];
-        assert_eq!(
-            resolve_manifest("3ds", &aliases, &manifests, Some("rg40xx-h")),
-            None
-        );
-        assert_eq!(resolve_manifest("3ds", &aliases, &manifests, None), None);
-        let vita = resolve_manifest("3ds", &aliases, &manifests, Some("rg-vita-pro")).unwrap();
-        assert_eq!(vita.core, "ext-azahar");
+        assert_eq!(core("3ds", Some("rg34xx-sp")), None);
+        assert_eq!(core("3ds", None), None);
+        assert_eq!(core("3ds", Some("rg-vita-pro")).unwrap().core, "ext-azahar");
     }
 }

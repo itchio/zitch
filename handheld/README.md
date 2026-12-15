@@ -415,10 +415,11 @@ make handheld-glyph                       # render handheld/glyph.svg as Jacaran
   + Start.
 - System and default core discovery: on Jacaranda from
   `/opt/muos/share/info/assign/<system>/global.ini`; on Andromeda from
-  `libretro.json` and `external.json` in `/opt/muos/share/info/manifest` (with
-  user overrides in `/run/muos/storage/info/manifest`), filtering out cores
-  restricted to other boards. PICO-8 carts use the `fake-08` core under
-  `PICO-8`; TIC-80 carts use `tic80` under `TIC-80`.
+  `core.json` in `/opt/muos/share/info/manifest` (with a user override in
+  `/run/muos/storage/info/manifest`), matching ids against each system's
+  `friendly` list and filtering out cores restricted to other boards. The
+  Andromeda pre-release's `libretro.json` and `external.json` are not read.
+  PICO-8 and TIC-80 carts use the default core of `PICO-8` and `TIC-80`.
 - The muOS panic combo (`R2 + Select + B`) kills the process named in
   `/opt/muos/config/system/foreground_process`. zitch writes the game's pid
   there while a game runs and restores its own binary name (`zitch` or
