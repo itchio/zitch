@@ -9,13 +9,16 @@ cd "$APP_DIR" || exit 1
 # Nobody sees the output on the device; the log goes here.
 exec >"$APP_DIR/zitch.log" 2>&1
 
-# Config (login, butler's database, installed games) and the cover cache
-# live under the firmware's home, which a redeploy of the app folder
-# leaves alone.
+# Config (login, butler's database) and the cover cache live under the
+# firmware's home, which a redeploy of the app folder leaves alone.
 HOME="/userdata/system"
 XDG_CONFIG_HOME="$HOME/.config"
 XDG_CACHE_HOME="$HOME/.cache"
 export HOME XDG_CONFIG_HOME XDG_CACHE_HOME
+
+# Games install to a folder the file manager and the network share show.
+# Not under roms/ports: the menu would list a game's own .sh files.
+export ZITCH_INSTALL_DIR="/userdata/itch-games"
 
 # Name the pad's buttons by their labels, as the prompts are.
 # emulatorlauncher's map is by position, so on these Nintendo-labelled

@@ -662,8 +662,8 @@ make knulli-app                         # package target/zitch-knulli.zip, to un
   `roms/ports` folder of the card or network share) and have EmulationStation
   update its game lists; "itch.io" appears under Ports.
 - **Updating:** No in-app self-update. Unzip a newer `zitch-knulli.zip` over
-  the old one; config, database, covers, and installed games live under
-  `/userdata/system` and are left alone.
+  the old one; config, database, and covers live under `/userdata/system`
+  and installed games under `/userdata/itch-games`, and are left alone.
 
 #### Menu integration and storage
 
@@ -671,9 +671,12 @@ make knulli-app                         # package target/zitch-knulli.zip, to un
   through `emulatorlauncher`. `handheld/knulli/itch.io.sh` is that script; the
   app folder `zitch/` sits beside it and holds no `.sh` of its own, so the
   menu shows one entry.
-- `itch.io.sh` keeps config, butler's database, and installed games under
+- `itch.io.sh` keeps config and butler's database under
   `/userdata/system/.config/zitch`, the cover cache under
   `/userdata/system/.cache`, and logs to `zitch.log` in the app folder.
+- Games install to `/userdata/itch-games` (`ZITCH_INSTALL_DIR`), which the
+  file manager and the network share show. It is not under `roms/ports`,
+  where the menu would list a game's own `.sh` files.
 - `emulatorlauncher` sets `SDL_GAMECONTROLLERCONFIG` for a port, naming
   buttons by position, so on Nintendo-labelled boards SDL's A is the button
   labelled B. `itch.io.sh` swaps the A/B and X/Y pairs so the map names
