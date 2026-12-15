@@ -671,6 +671,11 @@ make knulli-app                         # package target/zitch-knulli.zip, to un
   through `emulatorlauncher`. `handheld/knulli/itch.io.sh` is that script; the
   app folder `zitch/` sits beside it and holds no `.sh` of its own, so the
   menu shows one entry.
+- The entry's picture and description are in `handheld/knulli/gamelist.xml`.
+  `itch.io.sh` sends it to EmulationStation's `/addgames/ports` on the first
+  run, which merges it into the user's `gamelist.xml`, and then creates
+  `.listed` in the app folder so later runs keep the user's edits. Delete
+  `.listed` to send it again.
 - `itch.io.sh` keeps config and butler's database under
   `/userdata/system/.config/zitch`, the cover cache under
   `/userdata/system/.cache`, and logs to `zitch.log` in the app folder.

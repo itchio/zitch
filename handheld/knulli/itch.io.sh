@@ -20,6 +20,14 @@ export HOME XDG_CONFIG_HOME XDG_CACHE_HOME
 # Not under roms/ports: the menu would list a game's own .sh files.
 export ZITCH_INSTALL_DIR="/userdata/itch-games"
 
+# Add the picture and description to the menu entry, on the first run only
+# so the user's own edits stay. EmulationStation merges them into the
+# gamelist.xml it keeps for all of Ports.
+if [ ! -f "$APP_DIR/.listed" ]; then
+    curl -sf -m 10 -o /dev/null --data-binary @"$APP_DIR/gamelist.xml" \
+        http://localhost:1234/addgames/ports && touch "$APP_DIR/.listed" &
+fi
+
 # Name the pad's buttons by their labels, as the prompts are.
 # emulatorlauncher's map is by position, so on these Nintendo-labelled
 # boards SDL's A is the button labelled B; swap each pair.

@@ -388,6 +388,14 @@ spruce-app: handheld-stage $(SPRUCE_ICON)
 	cd target/spruce-app && zip -rq ../zitch-spruce.zip zitch
 	@ls -lh $(SPRUCE_ZIP) | awk '{print "$(SPRUCE_ZIP): " $$5}'
 
+# The menu picture on BananaOS and Knulli: the glyph in white on itch.io red.
+HANDHELD_TILE = target/zitch-tile.png
+# ImageMagick 6 has no magick command.
+MAGICK ?= $(shell command -v magick || echo convert)
+$(HANDHELD_TILE): handheld/glyph.svg
+	sed 's|fill="#000"|fill="#fff"|' $< | rsvg-convert -w 1024 -h 1024 \
+		| $(MAGICK) png:- -trim +repage -resize 360x360 -background '#fa5c5c' -gravity center -extent 512x512 $@
+
 # --- Knulli ------------------------------------------------------------------
 # The same binary: Knulli's glibc (2.40) and SDL2 (2.32) are newer than the
 # muOS sysroot's. zitch is a Ports entry: a script in roms/ports that
@@ -399,9 +407,10 @@ KNULLI_DIR = handheld/knulli
 # EmulationStation's local web API, which reads the Ports folder again.
 KNULLI_ES = curl -sf -m 10 http://localhost:1234
 
-knulli-deploy: handheld-host handheld-stage
+knulli-deploy: handheld-host handheld-stage $(HANDHELD_TILE)
 	ssh $(HANDHELD) 'mkdir -p $(KNULLI_APP)'
-	scp -q -r $(STAGE)/* $(HANDHELD):$(KNULLI_APP)/
+	scp -q -r $(STAGE)/* $(KNULLI_DIR)/gamelist.xml $(HANDHELD):$(KNULLI_APP)/
+	scp -q $(HANDHELD_TILE) $(HANDHELD):$(KNULLI_APP)/itch.io.png
 	scp -q $(KNULLI_DIR)/itch.io.sh $(HANDHELD):$(KNULLI_SCRIPT)
 	ssh $(HANDHELD) '$(KNULLI_ES)/reloadgames >/dev/null || echo "EmulationStation did not reload; restart it to list itch.io"'
 
@@ -417,10 +426,12 @@ knulli-shot: knulli-deploy
 
 # The Ports entry and its folder as a zip to unpack into roms/ports.
 KNULLI_ZIP = target/zitch-knulli.zip
-knulli-app: handheld-stage
+knulli-app: handheld-stage $(HANDHELD_TILE)
 	rm -rf target/knulli-app $(KNULLI_ZIP)
 	mkdir -p target/knulli-app
 	cp -r $(STAGE) target/knulli-app/zitch
+	cp $(KNULLI_DIR)/gamelist.xml target/knulli-app/zitch/
+	cp $(HANDHELD_TILE) target/knulli-app/zitch/itch.io.png
 	cp $(KNULLI_DIR)/itch.io.sh target/knulli-app/
 	chmod +x target/knulli-app/itch.io.sh
 	cd target/knulli-app && zip -rq ../zitch-knulli.zip itch.io.sh zitch
@@ -453,24 +464,16 @@ $(HANDHELD_MODPLUG)/libmodplug.so.1:
 	cp $(HANDHELD_MODPLUG)/deb/usr/lib/aarch64-linux-gnu/libmodplug.so.1.0.0 $(HANDHELD_MODPLUG)/libmodplug.so.1
 	rm -rf $(HANDHELD_MODPLUG)/deb
 
-# The tile's art on the Apps shelf: the glyph in white on itch.io red.
-BANANA_BOX = target/zitch-bananaos-box.png
-# ImageMagick 6 has no magick command.
-MAGICK ?= $(shell command -v magick || echo convert)
-$(BANANA_BOX): handheld/glyph.svg
-	sed 's|fill="#000"|fill="#fff"|' $< | rsvg-convert -w 1024 -h 1024 \
-		| $(MAGICK) png:- -trim +repage -resize 360x360 -background '#fa5c5c' -gravity center -extent 512x512 $@
-
 # The app folder as a zip for the Store, with app.json saying how it is
 # laid out. The Store writes the folder's VERSION from the release's tag.
 BANANA_ZIP = target/zitch-bananaos.zip
-bananaos-app: handheld-stage $(HANDHELD_MODPLUG)/libmodplug.so.1 $(BANANA_BOX)
+bananaos-app: handheld-stage $(HANDHELD_MODPLUG)/libmodplug.so.1 $(HANDHELD_TILE)
 	rm -rf target/bananaos-app $(BANANA_ZIP)
 	mkdir -p target/bananaos-app
 	cp -r $(STAGE) target/bananaos-app/zitch
 	cp $(HANDHELD_MODPLUG)/libmodplug.so.1 target/bananaos-app/zitch/libs/
 	cp $(BANANA_DIR)/launch.sh $(BANANA_DIR)/app.json target/bananaos-app/zitch/
-	cp $(BANANA_BOX) target/bananaos-app/zitch/itch.io.png
+	cp $(HANDHELD_TILE) target/bananaos-app/zitch/itch.io.png
 	chmod +x target/bananaos-app/zitch/launch.sh
 	cd target/bananaos-app && zip -rq ../zitch-bananaos.zip zitch
 	@ls -lh $(BANANA_ZIP) | awk '{print "$(BANANA_ZIP): " $$5}'
